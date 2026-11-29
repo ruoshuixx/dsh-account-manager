@@ -49,6 +49,17 @@ public sealed class CodexFastService
 {
     public const string FastSuffix = "-fast";
 
+    /// <summary>The id without every trailing <c>-fast</c> / <c>-ultrafast</c> (<c>gpt-6-astra-fast-fast</c> reads <c>gpt-6-astra</c>).</summary>
+    internal static string SpeedBase(string id)
+    {
+        while (HasSpeedSuffix(id))
+        {
+            id = id.EndsWith("-ultrafast", StringComparison.OrdinalIgnoreCase) ? id[..^"-ultrafast".Length] : id[..^FastSuffix.Length];
+        }
+
+        return id;
+    }
+
     internal static bool HasSpeedSuffix(string id) => id.EndsWith(FastSuffix, StringComparison.OrdinalIgnoreCase)
         || id.EndsWith("-ultrafast", StringComparison.OrdinalIgnoreCase);
     public const string FastNameSuffix = " (Fast)";

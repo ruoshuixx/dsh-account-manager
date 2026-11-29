@@ -13,14 +13,17 @@ public sealed record SharedApi(string Id, string Name, string BaseUrl, bool Uses
 /// <summary>
 /// <paramref name="Variants"/>: the view's reasoning tiers (<c>{id, body.reasoning.effort}</c>), null when none.
 /// <paramref name="Fast"/>: the model has a Fast twin in dsh (ticked "Fast" for its API); OpenCode gets <c>*-fast</c> variants for it.
+/// <paramref name="Limits"/>: the model's <c>contextWindow</c> / <c>maxTokens</c> / <c>input</c> this program keeps for dsh (<c>x-dsh</c>), when known.
 /// </summary>
-public sealed record SharedModel(string Id, string Name, JsonArray? Variants, bool Fast = false);
+public sealed record SharedModel(string Id, string Name, JsonArray? Variants, bool Fast = false, JsonObject? Limits = null);
 
 /// <summary>
 /// Managed dsh API ids available to each program. Previous Codex ids also identify legacy per-API tables to remove.
 /// </summary>
-public sealed record SharedState(IReadOnlyCollection<string> OpenCode, IReadOnlyCollection<string> Codex)
+public sealed record SharedState(IReadOnlyCollection<string> OpenCode, IReadOnlyCollection<string> Codex, IReadOnlyCollection<string>? Pi = null)
 {
+    public IReadOnlyCollection<string> PiOrEmpty => Pi ?? Array.Empty<string>();
+
     public static readonly SharedState Empty = new(Array.Empty<string>(), Array.Empty<string>());
 }
 
@@ -44,6 +47,7 @@ public sealed class ApiShareService
     private readonly AppLog? _log;
     private readonly BackupService? _backups;
     private readonly Func<CancellationToken, Task<Version?>>? _openCodeVersion;
+    private readonly AccountManager.Core.Pi.PiApiSync? _pi;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     /// <summary>The first OpenCode that has the <c>experimental.model_speeds</c> switch (speed tiers such as Fast for ChatGPT models).</summary>
@@ -52,8 +56,9 @@ public sealed class ApiShareService
     /// <param name="openCodeVersion">Tells the installed OpenCode's version; without it the speed switch is never written (an older OpenCode may reject an unknown key).</param>
     public ApiShareService(IAccountBackend dsh, CodexApiConfig codex, IOpenCodeCredentialApi openCodeApi,
         IOpenCodeConfigFile openCodeConfig, SecretRegistry secrets, AppLog? log = null, BackupService? backups = null,
-        Func<CancellationToken, Task<Version?>>? openCodeVersion = null)
+        Func<CancellationToken, Task<Version?>>? openCodeVersion = null, AccountManager.Core.Pi.PiApiSync? pi = null)
     {
+        _pi = pi;
         _openCodeVersion = openCodeVersion;
         _backups = backups;
         _dsh = dsh ?? throw new ArgumentNullException(nameof(dsh));
@@ -90,14 +95,25 @@ public sealed class ApiShareService
                 var models = new List<SharedModel>();
                 if (view["models"] is JsonObject list)
                 {
+                    // Speed aliases of a listed model (old-style "gpt-6-astra-fast", or the broken "-fast-fast"): only dsh's Fast
+                    // component understands them; anywhere else they reach the API as unknown models. They are not shared, and a
+                    // plain "-fast" alias on a Fast-capable provider marks its base model as Fast instead.
+                    var aliases = list.Select(kv => kv.Key)
+                        .Where(id => CodexFastService.HasSpeedSuffix(id) && CodexFastService.SpeedBase(id) is { Length: > 0 } b && b != id && list.ContainsKey(b))
+                        .ToHashSet(StringComparer.Ordinal);
+                    var aliasFast = ApiFastTwins.Qualifies(baseUrl, responses)
+                        ? aliases.Where(id => id.EndsWith(CodexFastService.FastSuffix, StringComparison.Ordinal) && !CodexFastService.HasSpeedSuffix(id[..^CodexFastService.FastSuffix.Length]))
+                            .Select(id => id[..^CodexFastService.FastSuffix.Length]).ToHashSet(StringComparer.Ordinal)
+                        : new HashSet<string>(StringComparer.Ordinal);
                     foreach (var (modelId, model) in list)
                     {
-                        if (twins.Contains(modelId)) { continue; }
+                        if (twins.Contains(modelId) || aliases.Contains(modelId)) { continue; }
                         var variants = (model?["variants"] as JsonArray)?.OfType<JsonObject>()
                             .Where(v => ProviderViewMapper.ReadString(v["body"]?["reasoning"], "effort") is not null)
                             .Select(v => (JsonNode)v.DeepClone()).ToArray();
                         models.Add(new SharedModel(modelId, ProviderViewMapper.ReadString(model, "name") ?? modelId,
-                            variants is { Length: > 0 } ? new JsonArray(variants) : null, twins.Contains(ApiFastTwins.TwinId(modelId))));
+                            variants is { Length: > 0 } ? new JsonArray(variants) : null, twins.Contains(ApiFastTwins.TwinId(modelId)) || aliasFast.Contains(modelId),
+                            model?[ProviderViewMapper.ExtraKey] is JsonObject limits ? (JsonObject)limits.DeepClone() : null));
                     }
                 }
 
@@ -108,16 +124,45 @@ public sealed class ApiShareService
         return result;
     }
 
+    /// <summary>
+    /// dsh's own API providers get the labels of <see cref="ApiLabels"/>, so dsh's model picker tells them from the subscription
+    /// (<c>openai-codex</c>) models too. Only names change: the key reference, address, protocol and models stay.
+    /// </summary>
+    private async Task<bool> LabelDshAsync(CancellationToken ct)
+    {
+        var keyed = (await _dsh.GetCredentialsAsync(ct).ConfigureAwait(false)).OfType<JsonObject>()
+            .Where(c => JsonMerge.GetString(JsonMerge.Get(c, "value"), "type") == "key")
+            .Select(c => JsonMerge.GetString(c, "integrationID")).Where(id => !string.IsNullOrEmpty(id)).ToHashSet(StringComparer.Ordinal);
+        var changed = false;
+        foreach (var entry in (await _dsh.GetConfigEntriesAsync(ct).ConfigureAwait(false)).OfType<JsonObject>())
+        {
+            if (JsonMerge.Get(JsonMerge.Get(entry, "info"), "providers") is not JsonObject providers) { continue; }
+            foreach (var (id, node) in providers.ToList())
+            {
+                if (node is not JsonObject view || !keyed.Contains(id)) { continue; }
+                if (ApiLabels.LabelView(id, view) is not { } labeled) { continue; }
+                await _dsh.WriteApiProviderAsync(id, labeled, null, ct).ConfigureAwait(false);
+                _log?.Info("已给 dsh 的 API 加上标记：" + ProviderViewMapper.ReadString(labeled, "name"));
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
     /// <summary>Makes OpenCode and Codex match dsh's API list. <paramref name="previous"/> is what earlier runs wrote.</summary>
     public async Task<ShareResult> SyncAsync(SharedState previous, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var apis = await ReadDshAsync(ct).ConfigureAwait(false);
-            foreach (var api in apis) { _secrets.RegisterValue(api.Key); }
             var notes = new List<string>();
             var changed = false;
+            try { changed |= await LabelDshAsync(ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { notes.Add("未能给 dsh 里的 API 加上标记：" + _secrets.Redact(ex.Message)); }
+
+            var apis = await ReadDshAsync(ct).ConfigureAwait(false);
+            foreach (var api in apis) { _secrets.RegisterValue(api.Key); }
 
             IReadOnlyCollection<string> codex;
             try
@@ -145,8 +190,22 @@ public sealed class ApiShareService
                 else { notes.Add("API 未同步到 OpenCode：" + _secrets.Redact(ex.Message)); }
             }
 
+            var piShared = previous.PiOrEmpty;
+            if (_pi is { Available: true })
+            {
+                try
+                {
+                    (piShared, var piChanged) = _pi.Sync(apis, previous.PiOrEmpty);
+                    changed |= piChanged;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    notes.Add("API 未同步到 pi：" + _secrets.Redact(ex.Message));
+                }
+            }
+
             foreach (var note in notes) { _log?.Warn(note); }
-            return new ShareResult(new SharedState(openCode, codex), notes, changed);
+            return new ShareResult(new SharedState(openCode, codex, piShared), notes, changed);
         }
         finally
         {
@@ -349,10 +408,74 @@ public sealed class ApiShareService
 
         return new JsonObject
         {
-            ["name"] = api.Name,
+            ["name"] = ApiLabels.Provider(api.Name),
             ["package"] = api.UsesResponses ? OpenCodeResponsesPackage : OpenCodeChatPackage,
             ["settings"] = settings,
             ["models"] = models,
         };
+    }
+}
+
+/// <summary>
+/// What an API is called in dsh and wherever it is shared (OpenCode, pi, Codex), so it can never be mistaken for the ChatGPT
+/// subscription, whose models carry the same ids: the provider reads "OpenAI1（API）" and each model "gpt-6.2-astra · API · OpenAI1"
+/// (a Fast twin keeps its " (Fast)" at the end). A name that already says API is left as it is; a model label of an older provider
+/// name is brought up to date. Cockpit gets the provider name without the label.
+/// </summary>
+public static class ApiLabels
+{
+    private const string ProviderMark = "（API）";
+    private static readonly System.Text.RegularExpressions.Regex ApiWord = new(@"(?<![A-Za-z])API(?![A-Za-z])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex ModelMark = new(@" · API · .*$");
+
+    public static bool MentionsApi(string name) => ApiWord.IsMatch(name);
+
+    public static string Provider(string name) => MentionsApi(name) ? name : name + ProviderMark;
+
+    /// <summary>The provider name as the user gave it: our "（API）" / "(API)" taken off.</summary>
+    public static string Unlabel(string name)
+    {
+        var trimmed = name.TrimEnd();
+        foreach (var mark in new[] { ProviderMark, "(API)", " (API)" })
+        {
+            if (trimmed.EndsWith(mark, StringComparison.Ordinal) && trimmed.Length > mark.Length) { return trimmed[..^mark.Length].TrimEnd(); }
+        }
+
+        return name;
+    }
+
+    public static string Model(string modelName, string providerName)
+    {
+        var core = ModelMark.Replace(modelName, string.Empty);
+        if (core.Length == 0) { core = modelName; }
+        if (MentionsApi(core)) { return core; }
+        var provider = Unlabel(providerName);
+        return core + " · " + (MentionsApi(provider) ? provider : "API · " + provider);
+    }
+
+    /// <summary>A dsh provider view with the labels applied, or null when it already has them.</summary>
+    public static JsonObject? LabelView(string providerId, JsonObject view)
+    {
+        var copy = (JsonObject)view.DeepClone();
+        var changed = false;
+        var name = ProviderViewMapper.ReadString(view, "name") ?? providerId;
+        var labeled = Provider(name);
+        if (labeled != name) { copy["name"] = labeled; changed = true; }
+        if (copy["models"] is JsonObject models)
+        {
+            foreach (var (id, node) in models.ToList())
+            {
+                if (node is not JsonObject model) { continue; }
+                var current = ProviderViewMapper.ReadString(model, "name") ?? id;
+                var fast = current.EndsWith(CodexFastService.FastNameSuffix, StringComparison.Ordinal);
+                var core = fast ? current[..^CodexFastService.FastNameSuffix.Length] : current;
+                var wanted = Model(core, name) + (fast ? CodexFastService.FastNameSuffix : string.Empty);
+                if (wanted == current) { continue; }
+                model["name"] = wanted;
+                changed = true;
+            }
+        }
+
+        return changed ? copy : null;
     }
 }

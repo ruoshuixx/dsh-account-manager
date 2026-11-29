@@ -53,7 +53,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The three switch-target boxes are exclusive and one is always ticked. When a click un-ticks the ticked box (or ticks
+    /// The four switch-target boxes are exclusive and one is always ticked. When a click un-ticks the ticked box (or ticks
     /// another one) the view model decides; afterwards the boxes are set to what it says, so a refused un-tick shows the tick
     /// again even though the bound value never changed.
     /// </summary>
@@ -66,6 +66,7 @@ public partial class MainWindow : Window
         TargetDshBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetDsh);
         TargetCodexBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetCodex);
         TargetOpenCodeBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetOpenCode);
+        TargetPiBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetPi);
     }
 
     /// <summary>Set by the composition root so the window can persist its size on close.</summary>

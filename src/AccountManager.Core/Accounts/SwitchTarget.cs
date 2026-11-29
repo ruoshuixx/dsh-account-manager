@@ -14,6 +14,9 @@ public enum SwitchTarget
 
     /// <summary>The active <c>openai</c> OAuth credential of OpenCode.</summary>
     OpenCode,
+
+    /// <summary>pi's ChatGPT login (<c>openai-codex</c> in <c>~/.pi/agent/auth.json</c>).</summary>
+    Pi,
 }
 
 public static class SwitchTargetNames
@@ -23,6 +26,7 @@ public static class SwitchTargetNames
     {
         SwitchTarget.Codex => "Codex",
         SwitchTarget.OpenCode => "OpenCode",
+        SwitchTarget.Pi => "Pi",
         _ => "dsh",
     };
 }

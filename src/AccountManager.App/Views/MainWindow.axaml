@@ -184,15 +184,19 @@
               <TextBlock Text="删除" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
-          <!-- Switch target: one of three (radio buttons); the list's "当前" follows it. -->
-          <RadioButton x:Name="TargetCodexBox" GroupName="SwitchTarget" Content="Codex" IsChecked="{Binding SwitchTargetCodex, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" VerticalAlignment="Center" Margin="6,0,0,0"
-                       ToolTip.Tip="切号写入 ~/.codex/auth.json（Codex CLI 与桌面版共用）。桌面版已打开时需重启才生效。" />
-          <RadioButton x:Name="TargetDshBox" GroupName="SwitchTarget" Content="dsh" IsChecked="{Binding SwitchTargetDsh, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" VerticalAlignment="Center"
-                       ToolTip.Tip="切号写入 dsh 当前的 Codex 凭据（桌面版和命令行共用，不动 Codex 和 OpenCode）。" />
-          <RadioButton x:Name="TargetOpenCodeBox" GroupName="SwitchTarget" Content="OpenCode" IsChecked="{Binding SwitchTargetOpenCode, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" VerticalAlignment="Center"
-                       ToolTip.Tip="切号把该账号设为 OpenCode 里 openai 的当前 OAuth 凭据（需要已安装 OpenCode）。" />
+          <!-- Switch target: one of four (radio buttons, dot above the name); the list's "当前" follows it. -->
+          <StackPanel Orientation="Horizontal" Spacing="0" Margin="4,0,0,0" VerticalAlignment="Center">
+            <RadioButton x:Name="TargetCodexBox" Classes="target" GroupName="SwitchTarget" Content="Codex" IsChecked="{Binding SwitchTargetCodex, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
+                         ToolTip.Tip="切号写入 ~/.codex/auth.json（Codex CLI 与桌面版共用）。桌面版已打开时需重启才生效。" />
+            <RadioButton x:Name="TargetDshBox" Classes="target" GroupName="SwitchTarget" Content="dsh" IsChecked="{Binding SwitchTargetDsh, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
+                         ToolTip.Tip="切号写入 dsh 当前的 Codex 凭据（桌面版和命令行共用，不动 Codex、OpenCode 和 pi）。" />
+            <RadioButton x:Name="TargetOpenCodeBox" Classes="target" GroupName="SwitchTarget" Content="OpenCode" IsChecked="{Binding SwitchTargetOpenCode, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
+                         ToolTip.Tip="切号把该账号设为 OpenCode 里 openai 的当前 OAuth 凭据（需要已安装 OpenCode）。" />
+            <RadioButton x:Name="TargetPiBox" Classes="target" GroupName="SwitchTarget" Content="Pi" IsChecked="{Binding SwitchTargetPi, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
+                         ToolTip.Tip="切号写入 pi 的 ~/.pi/agent/auth.json（openai-codex，即 /login 里的 ChatGPT Plus/Pro 登录）。正在运行的 pi 会自动读取，无需重启。API 同步到 pi 的 models.json，Key 存在 auth.json。" />
+          </StackPanel>
         </StackPanel>
-        <TextBlock Grid.Column="1" Classes="subtitle" Text="{Binding TargetHint}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="API 只需在这里加一次：dsh、OpenCode、Codex 三边共用。OpenCode 可同时选用所有 API；Codex 一次只用一个，且只支持 Responses 协议。" />
+        <TextBlock Grid.Column="1" Classes="subtitle" Text="{Binding TargetHint}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="API 只需在这里加一次：dsh、OpenCode、Codex、pi 共用。OpenCode 可同时选用所有 API；Codex 一次只用一个，且只支持 Responses 协议。" />
         <TextBlock Grid.Column="1" Classes="error" Text="{Binding ProviderWarning}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ProviderWarning}" />
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
           <Button Classes="toolbar" Command="{Binding ReadDshCommand}">

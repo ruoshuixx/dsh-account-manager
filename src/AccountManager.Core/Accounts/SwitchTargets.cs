@@ -3,14 +3,15 @@ using AccountManager.Core.Dsh;
 using AccountManager.Core.Json;
 using AccountManager.Core.Logging;
 using AccountManager.Core.OpenCode;
+using AccountManager.Core.Pi;
 using AccountManager.Core.Security;
 using AccountManager.Core.Sharing;
 
 namespace AccountManager.Core.Accounts;
 
 /// <summary>
-/// The three programs a vault account can be made current in: dsh (its credentials file), Codex (<c>auth.json</c>) and
-/// OpenCode (its active <c>openai</c> credential). Knows which vault account each of them uses, absorbs newer tokens
+/// The programs a vault account can be made current in: dsh (its credentials file), Codex (<c>auth.json</c>),
+/// OpenCode (its active <c>openai</c> credential) and pi (<c>openai-codex</c> in its <c>auth.json</c>). Knows which vault account each of them uses, absorbs newer tokens
 /// they refreshed back into the vault before a switch, and writes the account into the one selected program only.
 /// </summary>
 public sealed class SwitchTargets
@@ -23,11 +24,13 @@ public sealed class SwitchTargets
     private readonly AppLog? _log;
     private readonly Func<SwitchTarget> _selected;
     private readonly CodexApiConfig? _codexApi;
+    private readonly PiAuthStore? _pi;
 
     public SwitchTargets(DshBackend dsh, AccountVault vault, CodexCliAuthStore codex, IOpenCodeAccounts openCode,
-        SecretRegistry secrets, AppLog? log, Func<SwitchTarget> selected, CodexApiConfig? codexApi = null)
+        SecretRegistry secrets, AppLog? log, Func<SwitchTarget> selected, CodexApiConfig? codexApi = null, PiAuthStore? pi = null)
     {
         _codexApi = codexApi;
+        _pi = pi;
         _dsh = dsh ?? throw new ArgumentNullException(nameof(dsh));
         _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         _codex = codex ?? throw new ArgumentNullException(nameof(codex));
@@ -79,6 +82,18 @@ public sealed class SwitchTargets
                     var active = (await _openCode.ListAsync(ct).ConfigureAwait(false)).Where(l => l.Active).ToList();
                     return (active.Count == 1 ? IdOf(active[0].Grant) : null, string.Empty);
                 }
+                case SwitchTarget.Pi:
+                {
+                    if (_pi is null) { return (null, string.Empty); }
+                    if (_pi.Unusable() is { } unusable) { return (null, unusable); }
+                    var login = _pi.ReadCurrent();
+                    if (login is not { HasLogin: true }) { return (null, "pi 没有登录 ChatGPT（/login 里的 OpenAI ChatGPT Plus/Pro）"); }
+                    var grant = login.ToGrant();
+                    var id = IdOf(grant);
+                    if (id is not null) { return (id, string.Empty); }
+                    var email = VaultCredentialMapper.GrantEmail(grant);
+                    return (null, "pi 当前登录的 " + (email.Length > 0 ? email : "账号") + " 不在列表中");
+                }
                 default:
                     return (_dsh.CurrentVaultId(), string.Empty);
             }
@@ -109,6 +124,8 @@ public sealed class SwitchTargets
                     return _codex.ReadCurrent() is { HasLogin: true } cli && (JsonMerge.GetString(cli.ToGrant(), "refresh") ?? string.Empty) == refresh;
                 case SwitchTarget.OpenCode:
                     return (await _openCode.ListAsync(ct).ConfigureAwait(false)).Any(l => l.Active && l.Refresh == refresh);
+                case SwitchTarget.Pi:
+                    return _pi?.ReadCurrent() is { HasLogin: true } login && login.Refresh == refresh;
                 default:
                     return true;
             }
@@ -154,6 +171,20 @@ public sealed class SwitchTargets
     public void AbsorbCurrent(SwitchTarget target)
     {
         if (target == SwitchTarget.Codex) { _dsh.AbsorbCodexCliLogin(_codex); }
+        if (target == SwitchTarget.Pi) { AbsorbPi(); }
+    }
+
+    /// <summary>pi's login written back into the vault when newer (or stored when unknown). Failures only log.</summary>
+    private void AbsorbPi()
+    {
+        try
+        {
+            if (_pi?.ReadCurrent() is { HasLogin: true } login) { _dsh.AbsorbLogin(login.ToGrant(), null, "pi", adoptUnknown: true); }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log?.Warn("读取 pi 当前登录失败，已跳过写回：" + _secrets.Redact(ex.Message));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -183,6 +214,7 @@ public sealed class SwitchTargets
 
         _dsh.AbsorbDshGrant();
         _dsh.AbsorbCodexCliLogin(_codex);
+        AbsorbPi();
         if (logins is null) { return; }
         foreach (var login in logins)
         {
@@ -230,6 +262,26 @@ public sealed class SwitchTargets
         return new SwitchOutcome(true, CodexRestartNote);
     }
 
+    /// <summary>Writes the vault account into pi's <c>auth.json</c> only. Anything but a write / "already this account" is a failure.</summary>
+    public SwitchOutcome WritePi(string vaultId)
+    {
+        if (_pi is null) { throw new DshException("这个版本没有接入 pi。"); }
+        var record = _vault.FindById(vaultId) ?? throw new DshException("未找到该账号；它可能已被移除，请刷新后重试。");
+        _secrets.Register(record);
+        var result = _pi.Write(record);
+        switch (result.Kind)
+        {
+            case PiWriteKind.Written:
+                _log?.Info("pi：已把该账号写入 " + _pi.AuthPath + "（已先做加密备份）");
+                return new SwitchOutcome(true, "pi 会自动读取新的登录，正在运行的 pi 无需重启");
+            case PiWriteKind.Unchanged:
+                _log?.Info("pi 已是该账号，无需改动");
+                return new SwitchOutcome(false, string.Empty);
+            default:
+                throw new DshException("未能切换 pi：" + result.Message + "。");
+        }
+    }
+
     public async Task<SwitchOutcome> ActivateOpenCodeAsync(string vaultId, CancellationToken ct = default)
     {
         var record = _vault.FindById(vaultId) ?? throw new DshException("未找到该账号；它可能已被移除，请刷新后重试。");
@@ -265,6 +317,14 @@ public sealed class SwitchTargets
                 if (active is null || !SameAccount(active.Grant, accountId, email)) { return; }
                 await _openCode.ActivateAsync(record, ct).ConfigureAwait(false);
                 _log?.Info("OpenCode：已用新保存的令牌更新同一账号");
+                break;
+            }
+            case SwitchTarget.Pi:
+            {
+                if (_pi?.ReadCurrent() is not { HasLogin: true } login || !SameAccount(login.ToGrant(), accountId, email)) { return; }
+                var result = _pi.Write(record);
+                if (result.Kind is PiWriteKind.Written) { _log?.Info("pi：已用新保存的令牌更新同一账号"); }
+                else if (result.Kind is PiWriteKind.Skipped or PiWriteKind.Failed) { _log?.Warn("pi 未更新：" + result.Message); }
                 break;
             }
         }

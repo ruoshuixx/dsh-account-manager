@@ -278,6 +278,183 @@ public class ApiShareTests
         Assert.Null(f.OpenCodeConfig.Read()!["providers"]!["openai"]);
     }
 
+    // ---- pi ------------------------------------------------------------------
+
+    private static JsonObject ReadJson(string path) => (JsonObject)JsonNode.Parse(File.ReadAllText(path))!;
+
+    [Fact]
+    public async Task EveryApiGoesToPiAsACustomProviderWithItsKeyInAuthJsonAndTheUsersOwnEntriesStay()
+    {
+        using var f = await SetupAsync();
+        f.UsePi(DshFixture.PiAuthJson("a@example.test", "acct-1", "refresh-a"));
+        File.WriteAllText(Path.Combine(f.PiAgentDir, "models.json"), """
+            { "providers": { "ollama": { "baseUrl": "http://localhost:11434/v1", "api": "openai-completions", "apiKey": "ollama", "models": [ { "id": "llama" } ] } } }
+            """);
+
+        var first = await f.Share.SyncAsync(SharedState.Empty);
+
+        Assert.Empty(first.Notes);
+        Assert.Equal(new[] { Responses, Chat }.OrderBy(x => x), first.State.PiOrEmpty.OrderBy(x => x));
+        var providers = ReadJson(Path.Combine(f.PiAgentDir, "models.json"))["providers"]!.AsObject();
+        Assert.Equal("http://localhost:11434/v1", providers["ollama"]!["baseUrl"]!.GetValue<string>());
+        Assert.Equal("openai-responses", providers[Responses]!["api"]!.GetValue<string>());
+        Assert.Equal("https://ark.example.test/api/v3", providers[Responses]!["baseUrl"]!.GetValue<string>());
+        Assert.Equal("Ark（API）", providers[Responses]!["name"]!.GetValue<string>());
+        Assert.Equal(new[] { "m-r1", "m-r2" }, providers[Responses]!["models"]!.AsArray().Select(m => m!["id"]!.GetValue<string>()));
+        Assert.Equal("m-r1 · API · Ark", providers[Responses]!["models"]![0]!["name"]!.GetValue<string>());
+        Assert.Equal("openai-completions", providers[Chat]!["api"]!.GetValue<string>());
+        Assert.Null(providers[Chat]!["apiKey"]); // keys never sit in models.json
+        var auth = ReadJson(f.PiAuthPath);
+        Assert.Equal("api_key", auth[Chat]!["type"]!.GetValue<string>());
+        Assert.Equal("fake-key-c", auth[Chat]!["key"]!.GetValue<string>());
+        Assert.Equal("fake-key-r", auth[Responses]!["key"]!.GetValue<string>());
+        Assert.Equal("oauth", auth["openai-codex"]!["type"]!.GetValue<string>());
+        Assert.Equal("fake-anthropic-key", auth["anthropic"]!["key"]!.GetValue<string>());
+        Assert.False(Directory.Exists(f.PiAuthPath + ".lock"));
+
+        var models = File.ReadAllBytes(Path.Combine(f.PiAgentDir, "models.json"));
+        var authBytes = File.ReadAllBytes(f.PiAuthPath);
+        var second = await f.Share.SyncAsync(first.State);
+        Assert.False(second.Changed);
+        Assert.Equal(models, File.ReadAllBytes(Path.Combine(f.PiAgentDir, "models.json")));
+        Assert.Equal(authBytes, File.ReadAllBytes(f.PiAuthPath));
+    }
+
+    [Fact]
+    public async Task PiGetsTheModelsReasoningTiersAndLimits()
+    {
+        using var f = await SetupAsync();
+        const string id = "api-0000000000000000000000000000000c";
+        await f.Backend.WriteApiProviderAsync(id, OpenAiView(fast: false), "fake-key-o");
+        f.UsePi();
+
+        await f.Share.SyncAsync(SharedState.Empty);
+
+        var sol = ReadJson(Path.Combine(f.PiAgentDir, "models.json"))["providers"]![id]!["models"]!.AsArray().Single(m => m!["id"]!.GetValue<string>() == "gpt-6.1-sol")!;
+        Assert.True(sol["reasoning"]!.GetValue<bool>());
+        var levels = sol["thinkingLevelMap"]!.AsObject();
+        Assert.Equal("low", levels["low"]!.GetValue<string>());
+        Assert.Equal("high", levels["high"]!.GetValue<string>());
+        Assert.True(levels.ContainsKey("medium") && levels["medium"] is null); // not offered by the model: hidden in pi
+        Assert.False(levels.ContainsKey("xhigh"));
+        var luna = ReadJson(Path.Combine(f.PiAgentDir, "models.json"))["providers"]![id]!["models"]!.AsArray().Single(m => m!["id"]!.GetValue<string>() == "gpt-6-luna")!;
+        Assert.Null(luna["reasoning"]);
+        // Limits: what dsh keeps for the model, else OpenAI's documented ones for GPT-6 on the official endpoint.
+        Assert.Equal(ModelVariantBuilder.OpenAiContextWindow, sol["contextWindow"]!.GetValue<long>());
+        Assert.Equal(ModelVariantBuilder.OpenAiMaxTokens, sol["maxTokens"]!.GetValue<long>());
+        Assert.Equal(new[] { "text", "image" }, sol["input"]!.AsArray().Select(n => n!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task AnApiRemovedFromDshLeavesPiButTheUsersOwnProvidersAndKeysStay()
+    {
+        using var f = await SetupAsync();
+        f.UsePi(DshFixture.PiAuthJson("a@example.test", "acct-1", "refresh-a"));
+        var first = await f.Share.SyncAsync(SharedState.Empty);
+
+        await f.Backend.RemoveApiProviderAsync(Chat);
+        await f.Share.SyncAsync(first.State);
+
+        var providers = ReadJson(Path.Combine(f.PiAgentDir, "models.json"))["providers"]!.AsObject();
+        Assert.False(providers.ContainsKey(Chat));
+        Assert.True(providers.ContainsKey(Responses));
+        var auth = ReadJson(f.PiAuthPath);
+        Assert.Null(auth[Chat]);
+        Assert.NotNull(auth[Responses]);
+        Assert.Equal("fake-anthropic-key", auth["anthropic"]!["key"]!.GetValue<string>());
+        Assert.Equal("oauth", auth["openai-codex"]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task WithoutPiNothingIsCreatedAndNothingIsReported()
+    {
+        using var f = await SetupAsync();
+
+        var result = await f.Share.SyncAsync(SharedState.Empty);
+
+        Assert.Empty(result.Notes);
+        Assert.Empty(result.State.PiOrEmpty);
+        Assert.False(Directory.Exists(f.PiAgentDir));
+    }
+
+    [Fact]
+    public void ApiLabelsMarkEveryApiButNeverTwice()
+    {
+        Assert.Equal("OPENAI（API）", ApiLabels.Provider("OPENAI"));
+        Assert.Equal("火山Codingplan（API）", ApiLabels.Provider("火山Codingplan"));
+        Assert.Equal("OpenAI API", ApiLabels.Provider("OpenAI API"));
+        Assert.Equal("gpt-6.2-astra · API · OPENAI", ApiLabels.Model("gpt-6.2-astra", "OPENAI"));
+        Assert.Equal("gpt-6.2-astra · My API", ApiLabels.Model("gpt-6.2-astra", "My API"));
+    }
+
+    [Fact]
+    public async Task OldSpeedAliasesAreNotSharedAndAPlainFastAliasMakesItsBaseFast()
+    {
+        using var f = await SetupAsync();
+        const string id = "api-0000000000000000000000000000000d";
+        var view = OpenAiView(fast: false);
+        var models = view["models"]!.AsObject();
+        // What older imports left in dsh: plain names, no " (Fast)", and the broken double suffix.
+        models["gpt-6.1-sol-fast"] = new JsonObject { ["name"] = "gpt-6.1-sol-fast" };
+        models["gpt-6.1-sol-fast-fast"] = new JsonObject { ["name"] = "gpt-6.1-sol-fast-fast" };
+        models["gpt-6-luna-fast-fast"] = new JsonObject { ["name"] = "gpt-6-luna-fast-fast" };
+        models["gpt-6.2-astra-fast"] = new JsonObject { ["name"] = "gpt-6.2-astra-fast" }; // base not listed: an ordinary model
+        await f.Backend.WriteApiProviderAsync(id, view, "fake-key-o");
+        f.UsePi();
+
+        await f.Share.SyncAsync(SharedState.Empty);
+
+        var pi = ReadJson(Path.Combine(f.PiAgentDir, "models.json"))["providers"]![id]!["models"]!.AsArray().Select(m => m!["id"]!.GetValue<string>()).ToList();
+        Assert.Equal(new[] { "gpt-6.1-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra-fast" }.OrderBy(x => x), pi.OrderBy(x => x));
+        var openCode = f.OpenCodeConfig.Read()!["providers"]![id]!["models"]!.AsObject();
+        Assert.DoesNotContain("gpt-6.1-sol-fast", openCode.Select(kv => kv.Key));
+        Assert.DoesNotContain("gpt-6-luna-fast-fast", openCode.Select(kv => kv.Key));
+        // The plain alias "gpt-6.1-sol-fast" turns into Fast variants of gpt-6.1-sol in OpenCode; "-fast-fast" gives luna none.
+        Assert.Contains("high-fast", openCode["gpt-6.1-sol"]!["variants"]!.AsArray().Select(v => v!["id"]!.GetValue<string>()));
+        Assert.Null(openCode["gpt-6-luna"]!["variants"]);
+        Assert.Equal("OpenAI（API）", f.OpenCodeConfig.Read()!["providers"]![id]!["name"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task DshsOwnApiNamesGetTheLabelTheFastTwinsStayTwinsAndARenameIsFollowed()
+    {
+        using var f = await SetupAsync();
+        const string id = "api-0000000000000000000000000000000e";
+        await f.Backend.WriteApiProviderAsync(id, OpenAiView(fast: true), "fake-key-o");
+        var keysBefore = File.ReadAllText(f.CredentialsPath);
+
+        await f.Share.SyncAsync(SharedState.Empty);
+
+        JsonObject View() => (JsonObject)(f.Backend.GetConfigEntriesAsync().Result[0]!["info"]!["providers"]![id]!);
+        var view = View();
+        Assert.Equal("OpenAI（API）", view["name"]!.GetValue<string>());
+        Assert.Equal("gpt-6.1-sol · API · OpenAI", view["models"]!["gpt-6.1-sol"]!["name"]!.GetValue<string>());
+        Assert.Equal("gpt-6.1-sol · API · OpenAI (Fast)", view["models"]!["gpt-6.1-sol-fast"]!["name"]!.GetValue<string>());
+        Assert.Equal(new[] { "gpt-6.1-sol-fast", "gpt-6-luna-fast" }.OrderBy(x => x),
+            ApiFastTwins.FindTwins(view["models"], "https://api.openai.com/v1", true).OrderBy(x => x)); // still recognised as twins
+        Assert.Equal(keysBefore, File.ReadAllText(f.CredentialsPath)); // the key reference is untouched
+        // Shared on with the same names, never labelled twice.
+        Assert.Equal("gpt-6.1-sol · API · OpenAI", f.OpenCodeConfig.Read()!["providers"]![id]!["models"]!["gpt-6.1-sol"]!["name"]!.GetValue<string>());
+        Assert.Equal("OpenAI（API）", f.OpenCodeConfig.Read()!["providers"]![id]!["name"]!.GetValue<string>());
+
+        // The user renames the provider (label dropped or not): the model labels follow.
+        var renamed = View();
+        renamed["name"] = "Work";
+        await f.Backend.WriteApiProviderAsync(id, renamed, null);
+        await f.Share.SyncAsync(SharedState.Empty);
+        Assert.Equal("Work（API）", View()["name"]!.GetValue<string>());
+        Assert.Equal("gpt-6.1-sol · API · Work", View()["models"]!["gpt-6.1-sol"]!["name"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void CockpitGetsTheProviderNameWithoutTheLabel()
+    {
+        Assert.Equal("OpenAI1", ApiLabels.Unlabel("OpenAI1（API）"));
+        Assert.Equal("火山Agentplan", ApiLabels.Unlabel("火山Agentplan（API）"));
+        Assert.Equal("My API", ApiLabels.Unlabel("My API"));
+        Assert.Equal("gpt-6.2-astra · API · OpenAI1", ApiLabels.Model("gpt-6.2-astra · API · Old", "OpenAI1（API）"));
+    }
+
     [Fact]
     public async Task ASecondSyncWithoutChangesWritesNothing()
     {
@@ -309,7 +486,7 @@ public class ApiShareTests
         Assert.Equal("fake-key-r2", key["value"]!["key"]!.GetValue<string>());
         var toml = f.CodexApi.Read();
         Assert.Equal("fake-key-r2", toml.GetValue(CodexConfigToml.ProvidersTable, CodexApiConfig.ProviderId, "experimental_bearer_token"));
-        Assert.Equal("Renamed", toml.GetValue(CodexConfigToml.ProvidersTable, CodexApiConfig.ProviderId, "name"));
+        Assert.Equal("Renamed（API）", toml.GetValue(CodexConfigToml.ProvidersTable, CodexApiConfig.ProviderId, "name"));
         Assert.Equal("https://new.example.test/v1", toml.GetValue(CodexConfigToml.ProvidersTable, CodexApiConfig.ProviderId, "base_url"));
         Assert.Equal("responses", toml.GetValue(CodexConfigToml.ProvidersTable, CodexApiConfig.ProviderId, "wire_api"));
         Assert.Equal(Responses, f.CodexApi.CurrentApi());
@@ -351,9 +528,10 @@ public class ApiShareTests
         var result = await f.Share.SyncAsync(SharedState.Empty);
 
         Assert.Empty(result.Notes);
-        Assert.False(result.Changed);
+        Assert.True(result.Changed); // only dsh's own names got the API label
         Assert.False(Directory.Exists(f.CodexHome));
         Assert.Empty(result.State.OpenCode);
+        Assert.False((await f.Share.SyncAsync(result.State)).Changed);
     }
 
     // ---- Codex using an API -----------------------------------------------------

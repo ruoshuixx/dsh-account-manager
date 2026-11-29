@@ -493,7 +493,7 @@ public sealed class ExportService
             ["api_base_url"] = uri.AbsoluteUri,
             ["api_provider_mode"] = "custom",
             ["api_provider_id"] = sourceId,
-            ["api_provider_name"] = name,
+            ["api_provider_name"] = AccountManager.Core.Sharing.ApiLabels.Unlabel(name),
             ["api_model_catalog"] = catalogArray,
             ["api_wire_api"] = wire,
             ["user_id"] = null,

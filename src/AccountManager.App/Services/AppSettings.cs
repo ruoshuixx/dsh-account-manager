@@ -22,6 +22,9 @@ public sealed class AppSettings
     /// <summary>OpenCode CLI executable override (null = auto-detect).</summary>
     public string? OpenCodeCliPath { get; set; }
 
+    /// <summary>pi's agent directory; null = <c>PI_CODING_AGENT_DIR</c>, else <c>~/.pi/agent</c>.</summary>
+    public string? PiAgentDir { get; set; }
+
     /// <summary>The one program a switch writes to: dsh, Codex (auth.json) or OpenCode. A first run starts on Codex.</summary>
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public SwitchTarget SwitchTarget { get; set; } = SwitchTarget.Codex;
@@ -37,6 +40,9 @@ public sealed class AppSettings
 
     /// <summary>API provider ids this tool wrote into Codex's config.toml (same rule).</summary>
     public List<string> SharedCodexApis { get; set; } = new();
+
+    /// <summary>API provider ids this tool wrote into pi's models.json and auth.json (same rule).</summary>
+    public List<string> SharedPiApis { get; set; } = new();
 
     /// <summary>dsh provider ids this tool copied into other dsh profiles (e.g. the CLI's <c>cli</c>), per profile; same rule.</summary>
     public Dictionary<string, List<string>> MirroredDshProviders { get; set; } = new();

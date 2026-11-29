@@ -106,8 +106,9 @@ internal sealed class DshFixture : IDisposable
         OpenCode = new OpenCodeAccountStore(OpenCodeApi, Secrets, Log);
         CodexApi = new CodexApiConfig(CodexStore, Backups);
         OpenCodeConfig = new FakeOpenCodeConfig(Path.Combine(Root, "opencode", "opencode.json"));
-        Share = new ApiShareService(Backend, CodexApi, OpenCodeApi, OpenCodeConfig, Secrets, Log, Backups);
-        Targets = new SwitchTargets(Backend, Vault, CodexStore, OpenCode, Secrets, Log, () => Target, CodexApi);
+        Pi = new AccountManager.Core.Pi.PiAuthStore(Backups, _ => null, () => Root, () => PiAgentDir);
+        Share = new ApiShareService(Backend, CodexApi, OpenCodeApi, OpenCodeConfig, Secrets, Log, Backups, null, new AccountManager.Core.Pi.PiApiSync(Pi, Backups, Log));
+        Targets = new SwitchTargets(Backend, Vault, CodexStore, OpenCode, Secrets, Log, () => Target, CodexApi, Pi);
         Backend.SelectedTarget = () => Target;
         Backend.TargetRefresher = Targets.RefreshIfCurrentAsync;
         Snapshot = new AccountSnapshotService(Backend, Mapper, Secrets, Subscriptions, Targets);
@@ -155,6 +156,33 @@ internal sealed class DshFixture : IDisposable
     public string CodexConfigPath => Path.Combine(CodexHome, "config.toml");
 
     public string CodexHome => Path.Combine(Root, "codex");
+
+    /// <summary>pi's agent directory in the temp root; it exists only after <see cref="UsePi"/>.</summary>
+    public string PiAgentDir => Path.Combine(Root, "pi", "agent");
+    public string PiAuthPath => Path.Combine(PiAgentDir, "auth.json");
+    public AccountManager.Core.Pi.PiAuthStore Pi { get; }
+
+    /// <summary>Makes pi "installed" (its agent directory exists), with <paramref name="authJson"/> as auth.json when given.</summary>
+    public void UsePi(string? authJson = null)
+    {
+        Directory.CreateDirectory(PiAgentDir);
+        if (authJson is not null) { File.WriteAllText(PiAuthPath, authJson); }
+    }
+
+    /// <summary>A pi auth.json with a ChatGPT login (<c>openai-codex</c>) and an unrelated API key that must survive.</summary>
+    public static string PiAuthJson(string email, string accountId, string refresh, long exp = 4102444800L)
+        => new JsonObject
+        {
+            ["anthropic"] = new JsonObject { ["type"] = "api_key", ["key"] = "fake-anthropic-key" },
+            ["openai-codex"] = new JsonObject
+            {
+                ["type"] = "oauth",
+                ["access"] = TestAccounts.AccessToken(email, accountId, exp),
+                ["refresh"] = refresh,
+                ["expires"] = exp * 1000,
+                ["accountId"] = accountId,
+            },
+        }.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n";
     public string CodexAuthPath => Path.Combine(CodexHome, "auth.json");
 
     /// <summary>Prepares the temp CODEX_HOME (it exists only when <paramref name="createHome"/>); nothing is switched by this.</summary>

@@ -157,7 +157,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private void PersistSettings() => _settingsStore.Save(_services.Settings);
 
     // ---- switch target -------------------------------------------------------
-    // Three tick boxes ("dsh", "Codex", "OpenCode") of which exactly one is ticked at all times: a refresh token that
+    // Four radio boxes ("Codex", "dsh", "OpenCode", "Pi") of which exactly one is ticked at all times: a refresh token that
     // several programs share is rejected (refresh_token_reused) as soon as one of them refreshes it.
 
     public SwitchTarget SelectedSwitchTarget => _services.Settings.SwitchTarget;
@@ -178,6 +178,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     {
         get => SelectedSwitchTarget == SwitchTarget.OpenCode;
         set => SelectSwitchTarget(SwitchTarget.OpenCode, value);
+    }
+
+    public bool SwitchTargetPi
+    {
+        get => SelectedSwitchTarget == SwitchTarget.Pi;
+        set => SelectSwitchTarget(SwitchTarget.Pi, value);
     }
 
     /// <summary>Test seam: select a target without a click (no read is started).</summary>
@@ -209,6 +215,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         OnPropertyChanged(nameof(SwitchTargetDsh));
         OnPropertyChanged(nameof(SwitchTargetCodex));
         OnPropertyChanged(nameof(SwitchTargetOpenCode));
+        OnPropertyChanged(nameof(SwitchTargetPi));
         OnPropertyChanged(nameof(TargetHint));
         foreach (var row in Accounts) { row.NotifySwitchTargetChanged(); }
     }
@@ -218,6 +225,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     {
         SwitchTarget.Codex => "API 已同步给 Codex（仅 Responses）：点“切换”使用",
         SwitchTarget.OpenCode => "API 已同步给 OpenCode，可直接选用",
+        SwitchTarget.Pi => "API 已同步给 pi，可直接选用",
         _ => string.Empty,
     };
 

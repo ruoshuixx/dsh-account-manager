@@ -55,6 +55,42 @@
       <Setter Property="MaxWidth" Value="340" />
       <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
+    <!-- Switch-target radio: the dot above, the program's name below (four fit in little width). -->
+    <Style Selector="RadioButton.target">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="Root" Background="Transparent" Padding="6,2" CornerRadius="6">
+            <StackPanel Spacing="2" HorizontalAlignment="Center">
+              <Panel Width="14" Height="14" HorizontalAlignment="Center">
+                <Ellipse Name="Outer" Width="14" Height="14" StrokeThickness="1.5" Stroke="{DynamicResource TextSecondaryBrush}" Fill="Transparent" />
+                <Ellipse Name="Dot" Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Opacity="0" />
+              </Panel>
+              <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                HorizontalAlignment="Center" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+            </StackPanel>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="RadioButton.target:pointerover /template/ Border#Root">
+      <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+    </Style>
+    <Style Selector="RadioButton.target:checked /template/ Ellipse#Outer">
+      <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector="RadioButton.target:checked /template/ Ellipse#Dot">
+      <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="RadioButton.target:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
     <Style Selector="Button.help">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />

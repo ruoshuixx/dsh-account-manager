@@ -84,6 +84,11 @@ public sealed class SwitchService
                 var outcome = await _targets!.ActivateOpenCodeAsync(id, cancellationToken).ConfigureAwait(false);
                 return Result(outcome.Changed, outcome.Note);
             }
+            case SwitchTarget.Pi:
+            {
+                var outcome = _targets!.WritePi(id);
+                return Result(outcome.Changed, outcome.Note);
+            }
         }
 
         await _api.ActivateCredentialAsync(id, cancellationToken).ConfigureAwait(false);
@@ -107,7 +112,7 @@ public sealed class SwitchService
     /// <summary>An API is "switched to" only by Codex, which uses one provider at a time; dsh and OpenCode use them all.</summary>
     private async Task<SwitchResult> UseApiAsync(System.Text.Json.Nodes.JsonNode credential, string id, CancellationToken cancellationToken)
     {
-        if (Target != SwitchTarget.Codex) { throw new DshException("dsh 和 OpenCode 可以直接选用所有 API 的模型，无需切换。"); }
+        if (Target != SwitchTarget.Codex) { throw new DshException("dsh、OpenCode 和 pi 可以直接选用所有 API 的模型，无需切换。"); }
         var label = JsonMerge.GetString(credential, "label") ?? id;
         SwitchResult Result(bool changed, string note = "") => new()
         {

@@ -168,8 +168,15 @@ public sealed class CompactLayoutTests : IDisposable
             window.UpdateLayout();
             var boxes = window.GetVisualDescendants().OfType<RadioButton>().Where(c => c.IsEffectivelyVisible && c.Content is string).ToList();
             Assert.Equal(new[] { true }, boxes.Where(c => (string?)c.Content == "OpenCode").Select(c => c.IsChecked == true).ToArray());
-            Assert.Equal(new[] { "Codex", "dsh", "OpenCode" }, boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode").Select(c => (string)c.Content!).ToArray());
-            Assert.Equal(1, boxes.Count(c => c.IsChecked == true && (string?)c.Content is "dsh" or "Codex" or "OpenCode"));
+            Assert.Equal(new[] { "Codex", "dsh", "OpenCode", "Pi" }, boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "Pi").Select(c => (string)c.Content!).ToArray());
+            Assert.Equal(1, boxes.Count(c => c.IsChecked == true && (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "Pi"));
+            // Each box: the dot sits above the program's name.
+            foreach (var box in boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "Pi"))
+            {
+                var dot = box.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Ellipse>().First();
+                var name = box.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == (string)box.Content!);
+                Assert.True(name.TranslatePoint(new Point(0, 0), window)!.Value.Y >= dot.TranslatePoint(new Point(0, dot.Bounds.Height), window)!.Value.Y - 0.5);
+            }
             Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == vm.TargetHint && t.Text!.Length > 0);
             LayoutProbe.AssertClean(window);
         }
@@ -222,7 +229,7 @@ public sealed class CompactLayoutTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void TheTargetIsOneOfThreeRadioButtonsStartingOnCodex()
+    public void TheTargetIsOneOfFourRadioButtonsStartingOnCodex()
     {
         var (window, vm) = OpenMain(MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 1.0);
         try
@@ -230,15 +237,21 @@ public sealed class CompactLayoutTests : IDisposable
             RadioButton Box(string name) => window.GetVisualDescendants().OfType<RadioButton>().Single(c => (string?)c.Content == name);
             Assert.True(Box("Codex").IsChecked); // a first run starts on Codex
 
-            Box("Codex").IsChecked = false; // nothing may leave all three empty
+            Box("Codex").IsChecked = false; // nothing may leave all four empty
             Dispatcher.UIThread.RunJobs();
             Assert.True(Box("Codex").IsChecked);
             Assert.True(vm.SwitchTargetCodex);
 
             Box("dsh").IsChecked = true;
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal(new[] { false, true, false }, new[] { Box("Codex"), Box("dsh"), Box("OpenCode") }.Select(c => c.IsChecked == true).ToArray());
+            Assert.Equal(new[] { false, true, false, false }, new[] { Box("Codex"), Box("dsh"), Box("OpenCode"), Box("Pi") }.Select(c => c.IsChecked == true).ToArray());
             Assert.Equal(SwitchTarget.Dsh, vm.SelectedSwitchTarget);
+
+            Box("Pi").IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(new[] { false, false, false, true }, new[] { Box("Codex"), Box("dsh"), Box("OpenCode"), Box("Pi") }.Select(c => c.IsChecked == true).ToArray());
+            Assert.Equal(SwitchTarget.Pi, vm.SelectedSwitchTarget);
+            Assert.True(vm.SwitchTargetPi);
         }
         finally { window.Close(); }
     }

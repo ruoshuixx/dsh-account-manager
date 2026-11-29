@@ -50,10 +50,13 @@ public sealed class AppServices : IAddAccountServices
         var openCodeCredentials = openCodeApi ?? new OpenCodeApi(OpenCodeCli, Secrets);
         OpenCodeAccounts = new OpenCodeAccountStore(openCodeCredentials, Secrets, Log);
         CodexApi = new CodexApiConfig(CodexCli, Backups, Path.Combine(Vault.Directory, "codex-api.json"));
+        // Tests (an app-data directory given) never look at the real ~/.pi: an unset directory points into their own folder.
+        var testPiDir = appDataDirectory is null ? null : Path.Combine(appDataDirectory, "pi-agent");
+        Pi = new AccountManager.Core.Pi.PiAuthStore(Backups, dirOverride: () => Settings.PiAgentDir ?? testPiDir);
         Share = new ApiShareService(Backend, CodexApi, openCodeCredentials, openCodeConfig ?? new OpenCodeConfigFile(OpenCodeCli), Secrets, Log, Backups,
-            openCodeApi is null ? OpenCodeCli.GetVersionAsync : null);
+            openCodeApi is null ? OpenCodeCli.GetVersionAsync : null, new AccountManager.Core.Pi.PiApiSync(Pi, Backups, Log));
         Mirror = new DshProfileMirror(() => Backend.Home, Backups, Log);
-        Targets = new SwitchTargets(Backend, Vault, CodexCli, OpenCodeAccounts, Secrets, Log, () => Settings.SwitchTarget, CodexApi);
+        Targets = new SwitchTargets(Backend, Vault, CodexCli, OpenCodeAccounts, Secrets, Log, () => Settings.SwitchTarget, CodexApi, Pi);
         Backend.TargetRefresher = Targets.RefreshIfCurrentAsync;
         References = new ReferenceService(Backend, Verifier, Backups, Secrets, Log);
         SubagentRoutes = new SubagentRouteService(() => Backend.Home, Backups, Secrets, Log);
@@ -99,7 +102,7 @@ public sealed class AppServices : IAddAccountServices
 
     public CodexApiConfig CodexApi { get; }
 
-    /// <summary>Keeps OpenCode's and Codex's API providers equal to dsh's.</summary>
+    /// <summary>Keeps OpenCode's, Codex's and pi's API providers equal to dsh's.</summary>
     public ApiShareService Share { get; }
 
     /// <summary>
@@ -108,10 +111,11 @@ public sealed class AppServices : IAddAccountServices
     /// </summary>
     public async Task<ShareResult> ShareApisAsync(CancellationToken ct = default)
     {
-        var previous = new SharedState(Settings.SharedOpenCodeApis.ToList(), Settings.SharedCodexApis.ToList());
+        var previous = new SharedState(Settings.SharedOpenCodeApis.ToList(), Settings.SharedCodexApis.ToList(), Settings.SharedPiApis.ToList());
         var result = await Share.SyncAsync(previous, ct).ConfigureAwait(false);
         Settings.SharedOpenCodeApis = result.State.OpenCode.ToList();
         Settings.SharedCodexApis = result.State.Codex.ToList();
+        Settings.SharedPiApis = result.State.PiOrEmpty.ToList();
 
         // The dsh CLI's own profile gets the same providers as the desktop profile.
         var mirrored = Mirror.Sync(Settings.MirroredDshProviders.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value, StringComparer.Ordinal));
@@ -129,6 +133,8 @@ public sealed class AppServices : IAddAccountServices
 
     /// <summary>dsh, Codex and OpenCode as switch targets.</summary>
     public SwitchTargets Targets { get; }
+
+    public AccountManager.Core.Pi.PiAuthStore Pi { get; }
 
     public DshRuntimeVerifier Verifier { get; }
 
