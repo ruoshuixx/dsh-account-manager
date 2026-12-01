@@ -27,6 +27,7 @@ public sealed class SwitchService
     public async Task<SwitchResult> SwitchAsync(string credentialId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(credentialId)) { throw new DshException("请选择要激活的账号。"); }
+        if (Target == SwitchTarget.Omp) throw new DshException("OMP 自动调度账号，无需切号");
         var id = credentialId.Trim();
 
         var credentials = await _api.GetCredentialsAsync(cancellationToken).ConfigureAwait(false);

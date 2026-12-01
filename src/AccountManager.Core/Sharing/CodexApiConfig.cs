@@ -113,13 +113,13 @@ public sealed class CodexApiConfig
     /// Migrates legacy profiles and per-API providers, and updates or leaves the active API.
     /// Runs inside <see cref="Update"/>; inactive APIs are kept only in the private state file.
     /// </summary>
-    internal static bool Migrate(CodexConfigToml toml, IReadOnlySet<string> ours, IReadOnlyList<SharedApi> apis, JsonObject state)
+    internal static bool Migrate(CodexConfigToml toml, IReadOnlySet<string> ours, IReadOnlyList<SharedApi> apis, JsonObject state, bool merge = false)
     {
         var models = apis.ToDictionary(a => a.Id, a => (IReadOnlyList<string>)a.Models.Select(m => m.Id).ToList(), StringComparer.Ordinal);
-        var catalog = new JsonObject();
+        var catalog = merge && state["catalog"] is JsonObject oldCatalog ? oldCatalog.DeepClone().AsObject() : new JsonObject();
         foreach (var (id, list) in models) { catalog[id] = new JsonArray(list.Select(m => (JsonNode)JsonValue.Create(m)!).ToArray()); }
         state["catalog"] = catalog;
-        var providers = new JsonObject();
+        var providers = merge && state["providers"] is JsonObject oldProviders ? oldProviders.DeepClone().AsObject() : new JsonObject();
         foreach (var api in apis)
         {
             providers[api.Id] = new JsonObject
@@ -135,6 +135,7 @@ public sealed class CodexApiConfig
         state["legacyProviders"] = new JsonArray(legacyIds.Concat(ours).Where(CanUse).Distinct(StringComparer.Ordinal)
             .OrderBy(id => id, StringComparer.Ordinal).Select(id => (JsonNode)JsonValue.Create(id)!).ToArray());
 
+        if (merge) foreach (var (id, list) in catalog) if (!models.ContainsKey(id) && list is JsonArray items) models[id] = items.Select(Str).OfType<string>().ToList();
         var edited = false;
         var legacy = toml.Profile;
         if (legacy is not null && ours.Contains(legacy))

@@ -42,6 +42,7 @@ public sealed class AppSettings
     public List<string> SharedCodexApis { get; set; } = new();
 
     /// <summary>API provider ids this tool wrote into pi's models.json and auth.json (same rule).</summary>
+    public List<string> SharedOmpApis { get; set; } = new();
     public List<string> SharedPiApis { get; set; } = new();
 
     /// <summary>dsh provider ids this tool copied into other dsh profiles (e.g. the CLI's <c>cli</c>), per profile; same rule.</summary>

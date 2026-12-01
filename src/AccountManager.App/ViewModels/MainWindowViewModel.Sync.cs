@@ -125,7 +125,7 @@ public sealed partial class MainWindowViewModel
             await File.WriteAllBytesAsync(file, bytes).ConfigureAwait(true);
 
             var preview = await Task.Run(() => _services.PreviewAsync(file)).ConfigureAwait(true);
-            _pendingImport = preview;
+            _pendingImport = preview; _localImport = false; _importTarget = null;
             ImportRows.Clear();
             foreach (var item in preview.Rows) { ImportRows.Add(PreviewToRow(item)); }
             LoadImportPlan(preview);

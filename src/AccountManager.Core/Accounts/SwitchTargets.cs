@@ -24,13 +24,14 @@ public sealed class SwitchTargets
     private readonly AppLog? _log;
     private readonly Func<SwitchTarget> _selected;
     private readonly CodexApiConfig? _codexApi;
+    private readonly OmpStore? _omp;
     private readonly PiAuthStore? _pi;
 
     public SwitchTargets(DshBackend dsh, AccountVault vault, CodexCliAuthStore codex, IOpenCodeAccounts openCode,
-        SecretRegistry secrets, AppLog? log, Func<SwitchTarget> selected, CodexApiConfig? codexApi = null, PiAuthStore? pi = null)
+        SecretRegistry secrets, AppLog? log, Func<SwitchTarget> selected, CodexApiConfig? codexApi = null, PiAuthStore? pi = null, OmpStore? omp = null)
     {
         _codexApi = codexApi;
-        _pi = pi;
+        _pi = pi; _omp = omp;
         _dsh = dsh ?? throw new ArgumentNullException(nameof(dsh));
         _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         _codex = codex ?? throw new ArgumentNullException(nameof(codex));
@@ -57,43 +58,45 @@ public sealed class SwitchTargets
             switch (target)
             {
                 case SwitchTarget.Codex:
-                {
-                    // Codex using an API: that API's row is current, whichever ChatGPT login auth.json holds.
-                    if (_codexApi?.CurrentApi() is { } api) { return (DshBackend.ApiCredentialId(api), string.Empty); }
-                    if (_codex.CheckUsable(forWrite: false) is { } unusable) { return (null, "Codex：" + unusable.Message); }
-                    if (!File.Exists(_codex.AuthPath)) { return (null, "Codex 未登录（没有 " + _codex.AuthPath + "）"); }
-                    var cli = _codex.ReadCurrent();
-                    if (cli is null) { return (null, "Codex：无法读取 " + _codex.AuthPath); }
-                    if (!cli.HasLogin)
                     {
-                        return (null, string.Equals(cli.AuthMode, "apikey", StringComparison.OrdinalIgnoreCase)
-                            ? "Codex 使用 API Key 登录，不是 ChatGPT 账号"
-                            : "Codex 的 auth.json 里没有 ChatGPT 登录");
-                    }
+                        // Codex using an API: that API's row is current, whichever ChatGPT login auth.json holds.
+                        if (_codexApi?.CurrentApi() is { } api) { return (DshBackend.ApiCredentialId(api), string.Empty); }
+                        if (_codex.CheckUsable(forWrite: false) is { } unusable) { return (null, "Codex：" + unusable.Message); }
+                        if (!File.Exists(_codex.AuthPath)) { return (null, "Codex 未登录（没有 " + _codex.AuthPath + "）"); }
+                        var cli = _codex.ReadCurrent();
+                        if (cli is null) { return (null, "Codex：无法读取 " + _codex.AuthPath); }
+                        if (!cli.HasLogin)
+                        {
+                            return (null, string.Equals(cli.AuthMode, "apikey", StringComparison.OrdinalIgnoreCase)
+                                ? "Codex 使用 API Key 登录，不是 ChatGPT 账号"
+                                : "Codex 的 auth.json 里没有 ChatGPT 登录");
+                        }
 
-                    var grant = cli.ToGrant();
-                    var id = IdOf(grant);
-                    if (id is not null) { return (id, string.Empty); }
-                    var email = VaultCredentialMapper.GrantEmail(grant);
-                    return (null, "Codex 当前登录的 " + (email.Length > 0 ? email : "账号") + " 不在列表中");
-                }
+                        var grant = cli.ToGrant();
+                        var id = IdOf(grant);
+                        if (id is not null) { return (id, string.Empty); }
+                        var email = VaultCredentialMapper.GrantEmail(grant);
+                        return (null, "Codex 当前登录的 " + (email.Length > 0 ? email : "账号") + " 不在列表中");
+                    }
                 case SwitchTarget.OpenCode:
-                {
-                    var active = (await _openCode.ListAsync(ct).ConfigureAwait(false)).Where(l => l.Active).ToList();
-                    return (active.Count == 1 ? IdOf(active[0].Grant) : null, string.Empty);
-                }
+                    {
+                        var active = (await _openCode.ListAsync(ct).ConfigureAwait(false)).Where(l => l.Active).ToList();
+                        return (active.Count == 1 ? IdOf(active[0].Grant) : null, string.Empty);
+                    }
+                case SwitchTarget.Omp:
+                    return (null, string.Empty);
                 case SwitchTarget.Pi:
-                {
-                    if (_pi is null) { return (null, string.Empty); }
-                    if (_pi.Unusable() is { } unusable) { return (null, unusable); }
-                    var login = _pi.ReadCurrent();
-                    if (login is not { HasLogin: true }) { return (null, "pi 没有登录 ChatGPT（/login 里的 OpenAI ChatGPT Plus/Pro）"); }
-                    var grant = login.ToGrant();
-                    var id = IdOf(grant);
-                    if (id is not null) { return (id, string.Empty); }
-                    var email = VaultCredentialMapper.GrantEmail(grant);
-                    return (null, "pi 当前登录的 " + (email.Length > 0 ? email : "账号") + " 不在列表中");
-                }
+                    {
+                        if (_pi is null) { return (null, string.Empty); }
+                        if (_pi.Unusable() is { } unusable) { return (null, unusable); }
+                        var login = _pi.ReadCurrent();
+                        if (login is not { HasLogin: true }) { return (null, "pi 没有登录 ChatGPT（/login 里的 OpenAI ChatGPT Plus/Pro）"); }
+                        var grant = login.ToGrant();
+                        var id = IdOf(grant);
+                        if (id is not null) { return (id, string.Empty); }
+                        var email = VaultCredentialMapper.GrantEmail(grant);
+                        return (null, "pi 当前登录的 " + (email.Length > 0 ? email : "账号") + " 不在列表中");
+                    }
                 default:
                     return (_dsh.CurrentVaultId(), string.Empty);
             }
@@ -124,6 +127,7 @@ public sealed class SwitchTargets
                     return _codex.ReadCurrent() is { HasLogin: true } cli && (JsonMerge.GetString(cli.ToGrant(), "refresh") ?? string.Empty) == refresh;
                 case SwitchTarget.OpenCode:
                     return (await _openCode.ListAsync(ct).ConfigureAwait(false)).Any(l => l.Active && l.Refresh == refresh);
+                case SwitchTarget.Omp: return false;
                 case SwitchTarget.Pi:
                     return _pi?.ReadCurrent() is { HasLogin: true } login && login.Refresh == refresh;
                 default:
@@ -151,6 +155,12 @@ public sealed class SwitchTargets
         var map = new Dictionary<string, List<SwitchTarget>>(StringComparer.Ordinal);
         foreach (var other in Enum.GetValues<SwitchTarget>().Where(t => t != selected))
         {
+            if (other == SwitchTarget.Omp)
+            {
+                try { foreach (var grant in _omp?.Logins() ?? []) { if (IdOf(grant) is {} used) { if (!map.TryGetValue(used, out var targets)) map[used] = targets = []; if (!targets.Contains(other)) targets.Add(other); } } }
+                catch (Exception ex) when (ex is not OperationCanceledException) { _log?.Warn("无法读取 OMP 账号列表"); }
+                continue;
+            }
             var (id, _) = await GetCurrentAsync(other, ct).ConfigureAwait(false);
             if (id is null) { continue; }
             if (!map.TryGetValue(id, out var list)) { map[id] = list = new List<SwitchTarget>(); }
@@ -172,6 +182,7 @@ public sealed class SwitchTargets
     {
         if (target == SwitchTarget.Codex) { _dsh.AbsorbCodexCliLogin(_codex); }
         if (target == SwitchTarget.Pi) { AbsorbPi(); }
+
     }
 
     /// <summary>pi's login written back into the vault when newer (or stored when unknown). Failures only log.</summary>
@@ -212,6 +223,8 @@ public sealed class SwitchTargets
             }
         }
 
+        try { foreach (var ompGrant in _omp?.Logins() ?? []) _dsh.AbsorbLogin(ompGrant, null, "OMP", adoptUnknown: false); }
+        catch (Exception) when (target != SwitchTarget.Omp) { _log?.Warn("OMP 不可用，跳过令牌写回"); }
         _dsh.AbsorbDshGrant();
         _dsh.AbsorbCodexCliLogin(_codex);
         AbsorbPi();
@@ -263,6 +276,8 @@ public sealed class SwitchTargets
     }
 
     /// <summary>Writes the vault account into pi's <c>auth.json</c> only. Anything but a write / "already this account" is a failure.</summary>
+    public int SyncOmpAccounts(IReadOnlyList<JsonObject> records) => (_omp ?? throw new DshException("OMP 不可用")).SyncAccounts(records);
+
     public SwitchOutcome WritePi(string vaultId)
     {
         if (_pi is null) { throw new DshException("这个版本没有接入 pi。"); }
@@ -302,31 +317,34 @@ public sealed class SwitchTargets
         switch (Selected)
         {
             case SwitchTarget.Codex:
-            {
-                if (_codex.CheckUsable(forWrite: false) is not null) { return; }
-                var cli = _codex.ReadCurrent();
-                if (cli is not { HasLogin: true } || !SameAccount(cli.ToGrant(), accountId, email)) { return; }
-                var result = _codex.Write(record, DateTimeOffset.UtcNow);
-                if (result.Kind is CodexCliSyncKind.Written) { _log?.Info("Codex：已用新保存的令牌更新同一账号"); }
-                else if (result.StatusNote.Length > 0) { _log?.Warn(result.StatusNote); }
-                break;
-            }
+                {
+                    if (_codex.CheckUsable(forWrite: false) is not null) { return; }
+                    var cli = _codex.ReadCurrent();
+                    if (cli is not { HasLogin: true } || !SameAccount(cli.ToGrant(), accountId, email)) { return; }
+                    var result = _codex.Write(record, DateTimeOffset.UtcNow);
+                    if (result.Kind is CodexCliSyncKind.Written) { _log?.Info("Codex：已用新保存的令牌更新同一账号"); }
+                    else if (result.StatusNote.Length > 0) { _log?.Warn(result.StatusNote); }
+                    break;
+                }
             case SwitchTarget.OpenCode:
-            {
-                var active = (await _openCode.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(l => l.Active);
-                if (active is null || !SameAccount(active.Grant, accountId, email)) { return; }
-                await _openCode.ActivateAsync(record, ct).ConfigureAwait(false);
-                _log?.Info("OpenCode：已用新保存的令牌更新同一账号");
+                {
+                    var active = (await _openCode.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(l => l.Active);
+                    if (active is null || !SameAccount(active.Grant, accountId, email)) { return; }
+                    await _openCode.ActivateAsync(record, ct).ConfigureAwait(false);
+                    _log?.Info("OpenCode：已用新保存的令牌更新同一账号");
+                    break;
+                }
+            case SwitchTarget.Omp:
+                // The next account-list read merges all vault accounts.
                 break;
-            }
             case SwitchTarget.Pi:
-            {
-                if (_pi?.ReadCurrent() is not { HasLogin: true } login || !SameAccount(login.ToGrant(), accountId, email)) { return; }
-                var result = _pi.Write(record);
-                if (result.Kind is PiWriteKind.Written) { _log?.Info("pi：已用新保存的令牌更新同一账号"); }
-                else if (result.Kind is PiWriteKind.Skipped or PiWriteKind.Failed) { _log?.Warn("pi 未更新：" + result.Message); }
-                break;
-            }
+                {
+                    if (_pi?.ReadCurrent() is not { HasLogin: true } login || !SameAccount(login.ToGrant(), accountId, email)) { return; }
+                    var result = _pi.Write(record);
+                    if (result.Kind is PiWriteKind.Written) { _log?.Info("pi：已用新保存的令牌更新同一账号"); }
+                    else if (result.Kind is PiWriteKind.Skipped or PiWriteKind.Failed) { _log?.Warn("pi 未更新：" + result.Message); }
+                    break;
+                }
         }
     }
 

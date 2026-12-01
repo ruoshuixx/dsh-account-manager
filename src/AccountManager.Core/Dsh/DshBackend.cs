@@ -321,6 +321,8 @@ public sealed class DshBackend : IAccountBackend
             return Task.FromResult(0);
         }, cancellationToken);
 
+    public JsonObject? ReadCurrentGrant() => LoadCredentials(Home).GetGrantPayload(CodexGrantKey) as JsonObject;
+
     private bool NoCurrentGrant()
     {
         try { return LoadCredentials(Home).GetRecord(CodexGrantKey) is null; }

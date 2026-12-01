@@ -41,6 +41,25 @@ public sealed class CompactLayoutTests : IDisposable
         => new(new AppSettings { DshHome = Path.Combine(_root, "dsh"), DshProfile = "desktop" }, Path.Combine(_root, "app"),
             new AppLog(new SecretRegistry(), Path.Combine(_root, "logs")), Path.Combine(_root, "backups"));
 
+    [AvaloniaFact]
+    public void ImportMenuOffersBothSourcesAndLocalRowsStartUnchecked()
+    {
+        var (window, vm) = OpenMain(MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 1);
+        try {
+            var button = window.GetVisualDescendants().OfType<Button>().Single(b => b.Flyout is MenuFlyout);
+            var flyout = (MenuFlyout)button.Flyout!;
+            flyout.ShowAt(button); Dispatcher.UIThread.RunJobs();
+            var items = flyout.Items.OfType<MenuItem>().ToArray();
+            Assert.Equal(new[]{"从已有配置导入", "选择文件"},items.Select(x=>x.Header));
+            Assert.Same(vm.ImportExistingCommand, items[0].Command);
+            Assert.Same(vm.ImportCommand, items[1].Command);
+            items[0].Command!.Execute(null);
+            Assert.True(vm.ImportPanelVisible); Assert.NotEmpty(vm.ImportRows);
+            Assert.All(vm.ImportRows,r=>Assert.False(r.IsImportSelected));
+            flyout.Hide();
+        } finally {window.Close();}
+    }
+
     // ---- synthetic rows -------------------------------------------------------------------
 
     private static QuotaCellViewModel Bar(double remaining, string reset)
@@ -168,10 +187,10 @@ public sealed class CompactLayoutTests : IDisposable
             window.UpdateLayout();
             var boxes = window.GetVisualDescendants().OfType<RadioButton>().Where(c => c.IsEffectivelyVisible && c.Content is string).ToList();
             Assert.Equal(new[] { true }, boxes.Where(c => (string?)c.Content == "OpenCode").Select(c => c.IsChecked == true).ToArray());
-            Assert.Equal(new[] { "Codex", "dsh", "OpenCode", "Pi" }, boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "Pi").Select(c => (string)c.Content!).ToArray());
-            Assert.Equal(1, boxes.Count(c => c.IsChecked == true && (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "Pi"));
+            Assert.Equal(new[] { "Codex", "dsh", "OpenCode", "OMP", "Pi" }, boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "OMP" or "Pi").Select(c => (string)c.Content!).ToArray());
+            Assert.Equal(1, boxes.Count(c => c.IsChecked == true && (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "OMP" or "Pi"));
             // Each box: the dot sits above the program's name.
-            foreach (var box in boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "Pi"))
+            foreach (var box in boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "OMP" or "Pi"))
             {
                 var dot = box.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Ellipse>().First();
                 var name = box.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == (string)box.Content!);

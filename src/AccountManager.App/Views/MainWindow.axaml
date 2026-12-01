@@ -185,21 +185,22 @@
             </StackPanel>
           </Button>
           <!-- Switch target: one of four (radio buttons, dot above the name); the list's "当前" follows it. -->
-          <StackPanel Orientation="Horizontal" Spacing="0" Margin="4,0,0,0" VerticalAlignment="Center">
+          <StackPanel IsEnabled="{Binding !IsBusy}" Orientation="Horizontal" Spacing="0" Margin="4,0,0,0" VerticalAlignment="Center">
             <RadioButton x:Name="TargetCodexBox" Classes="target" GroupName="SwitchTarget" Content="Codex" IsChecked="{Binding SwitchTargetCodex, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
                          ToolTip.Tip="切号写入 ~/.codex/auth.json（Codex CLI 与桌面版共用）。桌面版已打开时需重启才生效。" />
             <RadioButton x:Name="TargetDshBox" Classes="target" GroupName="SwitchTarget" Content="dsh" IsChecked="{Binding SwitchTargetDsh, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
                          ToolTip.Tip="切号写入 dsh 当前的 Codex 凭据（桌面版和命令行共用，不动 Codex、OpenCode 和 pi）。" />
             <RadioButton x:Name="TargetOpenCodeBox" Classes="target" GroupName="SwitchTarget" Content="OpenCode" IsChecked="{Binding SwitchTargetOpenCode, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
                          ToolTip.Tip="切号把该账号设为 OpenCode 里 openai 的当前 OAuth 凭据（需要已安装 OpenCode）。" />
+            <RadioButton x:Name="TargetOmpBox" Classes="target" GroupName="SwitchTarget" Content="OMP" IsChecked="{Binding SwitchTargetOmp, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" ToolTip.Tip="Oh My Pi：导入勾选的账号，由 OMP 调度，无需切号；自定义 API 在 OMP 模型列表中使用。" />
             <RadioButton x:Name="TargetPiBox" Classes="target" GroupName="SwitchTarget" Content="Pi" IsChecked="{Binding SwitchTargetPi, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
                          ToolTip.Tip="切号写入 pi 的 ~/.pi/agent/auth.json（openai-codex，即 /login 里的 ChatGPT Plus/Pro 登录）。正在运行的 pi 会自动读取，无需重启。API 同步到 pi 的 models.json，Key 存在 auth.json。" />
           </StackPanel>
         </StackPanel>
-        <TextBlock Grid.Column="1" Classes="subtitle" Text="{Binding TargetHint}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="API 只需在这里加一次：dsh、OpenCode、Codex、pi 共用。OpenCode 可同时选用所有 API；Codex 一次只用一个，且只支持 Responses 协议。" />
+        <TextBlock Grid.Column="1" Classes="subtitle" Text="{Binding TargetHint}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="使用导入菜单将勾选的 API 写给所选目标。OpenCode 可同时选用所有 API；Codex 一次只用一个，且只支持 Responses 协议。" />
         <TextBlock Grid.Column="1" Classes="error" Text="{Binding ProviderWarning}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ProviderWarning}" />
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <Button Classes="toolbar" Command="{Binding ReadDshCommand}">
+          <Button Classes="toolbar" Command="{Binding ReadTargetCommand}">
             <ToolTip.Tip>
               <StackPanel>
                 <TextBlock Text="重新读取本机 DSH 账号" />
@@ -211,7 +212,11 @@
               <TextBlock Text="读取" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
-          <Button Classes="toolbar" Command="{Binding ImportCommand}" ToolTip.Tip="解析 Cockpit 导出文件">
+          <Button Classes="toolbar" IsEnabled="{Binding !IsBusy}" ToolTip.Tip="选择导入来源">
+            <Button.Flyout><MenuFlyout>
+              <MenuItem Header="从已有配置导入" Command="{Binding ImportExistingCommand}" />
+              <MenuItem Header="选择文件" Command="{Binding ImportCommand}" />
+            </MenuFlyout></Button.Flyout>
             <StackPanel Orientation="Horizontal" Spacing="6">
               <PathIcon Data="{StaticResource IcoImport}" />
               <TextBlock Text="导入" VerticalAlignment="Center" />
@@ -244,7 +249,7 @@
 
     <!-- body -->
     <Border Grid.Row="2" Classes="card" Margin="10,0,10,6">
-      <Grid RowDefinitions="Auto,Auto,*">
+      <Grid RowDefinitions="Auto,Auto,Auto,*">
 
         <!-- import preview -->
         <Border Grid.Row="0"
@@ -252,10 +257,11 @@
                 Background="{DynamicResource ChipWarnBgBrush}"
                 CornerRadius="8" Margin="8,8,8,0" Padding="10,8">
           <Grid RowDefinitions="Auto,*">
-            <Grid ColumnDefinitions="*,Auto,Auto">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto">
               <TextBlock Text="{Binding ImportSummary}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-              <Button Grid.Column="1" Classes="primary" Content="确认导入" Command="{Binding CommitImportCommand}" Margin="8,0,0,0" />
-              <Button Grid.Column="2" Classes="toolbar" Content="取消" Command="{Binding CancelImportCommand}" Margin="8,0,0,0" />
+              <Button Grid.Column="1" Classes="toolbar" Content="全选/清除" Command="{Binding ToggleImportSelectionCommand}" />
+              <Button Grid.Column="2" Classes="primary" Content="确认导入" Command="{Binding CommitImportCommand}" Margin="8,0,0,0" />
+              <Button Grid.Column="3" Classes="toolbar" Content="取消" Command="{Binding CancelImportCommand}" Margin="8,0,0,0" />
             </Grid>
             <ScrollViewer Grid.Row="1" MaxHeight="120" Margin="0,6,0,0">
               <StackPanel Spacing="6">
@@ -273,8 +279,14 @@
           </Grid>
         </Border>
 
+        <!-- Read-only target inventory, separate from the editable local list below. -->
+        <ScrollViewer Grid.Row="1" IsVisible="{Binding HasTargetReadReport}"
+                      Margin="10,6" MaxHeight="128" HorizontalScrollBarVisibility="Disabled">
+          <TextBlock Text="{Binding TargetReadReport}" TextWrapping="Wrap" />
+        </ScrollViewer>
+
         <!-- list header -->
-        <Grid Grid.Row="1" Margin="0,6,0,4">
+        <Grid Grid.Row="2" Margin="0,6,0,4">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="34" />
             <ColumnDefinition Width="*" MinWidth="140" />
@@ -284,14 +296,14 @@
             <ColumnDefinition Width="182" />
           </Grid.ColumnDefinitions>
           <TextBlock Grid.Column="0" Classes="colhead" Text="选择" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
-          <TextBlock Grid.Column="1" Classes="colhead" Text="账号" TextTrimming="CharacterEllipsis" />
+          <TextBlock Grid.Column="1" Classes="colhead" Text="本地账号 / API" TextTrimming="CharacterEllipsis" />
           <TextBlock Grid.Column="2" Classes="colhead" Text="订阅信息" TextTrimming="CharacterEllipsis" />
           <TextBlock Grid.Column="3" Classes="colhead" Text="5 小时窗口（剩余）" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
           <TextBlock Grid.Column="4" Classes="colhead" Text="本周窗口（剩余）" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
           <TextBlock Grid.Column="5" Classes="colhead" Text="操作" TextTrimming="CharacterEllipsis" />
         </Grid>
 
-        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer Grid.Row="3" HorizontalScrollBarVisibility="Disabled">
           <ItemsControl Classes="accountList" ItemsSource="{Binding Accounts}" ItemTemplate="{StaticResource AccountRowTemplate}" />
         </ScrollViewer>
       </Grid>

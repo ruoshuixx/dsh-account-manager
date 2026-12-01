@@ -25,6 +25,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private readonly DispatcherTimer _autoRefreshTimer;
     private readonly Dictionary<string, (string IdentityKey, AccountQuotaResult Result)> _quotaCache = new(StringComparer.Ordinal);
     private ImportPreview? _pendingImport;
+    private bool _localImport;
+    private SwitchTarget? _importTarget;
     private bool _quotaRunning;
     private readonly bool _backgroundWork;
     private readonly SettingsStore _settingsStore;
@@ -141,9 +143,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         PersistSettings();
     }
 
+    private bool _pendingTargetRead;
     partial void OnIsBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(IsWorking));
+        if (!value && _pendingTargetRead) { _pendingTargetRead = false; Dispatcher.UIThread.Post(() => _ = ReadDshAsync()); }
     }
 
     partial void OnIsQuotaBusyChanged(bool value) => OnPropertyChanged(nameof(IsWorking));
@@ -180,6 +184,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         set => SelectSwitchTarget(SwitchTarget.OpenCode, value);
     }
 
+    public bool SwitchTargetOmp { get => SelectedSwitchTarget == SwitchTarget.Omp; set => SelectSwitchTarget(SwitchTarget.Omp,value); }
+
     public bool SwitchTargetPi
     {
         get => SelectedSwitchTarget == SwitchTarget.Pi;
@@ -200,13 +206,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         if (changed)
         {
             _services.Settings.SwitchTarget = target;
+            TargetReadReport = string.Empty;
             PersistSettings();
         }
 
         NotifySwitchTargetChanged();
         // An un-tick that was refused: the box must show the tick again once the binding has finished its update.
         if (!ticked) { Dispatcher.UIThread.Post(NotifySwitchTargetChanged); }
-        if (changed && _backgroundWork && !IsBusy) { _ = ReadDshAsync(); }
+        if (changed && _backgroundWork) { if (IsBusy) _pendingTargetRead = true; else _ = ReadDshAsync(); }
     }
 
     private void NotifySwitchTargetChanged()
@@ -216,6 +223,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         OnPropertyChanged(nameof(SwitchTargetCodex));
         OnPropertyChanged(nameof(SwitchTargetOpenCode));
         OnPropertyChanged(nameof(SwitchTargetPi));
+        OnPropertyChanged(nameof(SwitchTargetOmp));
         OnPropertyChanged(nameof(TargetHint));
         foreach (var row in Accounts) { row.NotifySwitchTargetChanged(); }
     }
@@ -223,9 +231,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     /// <summary>Shown beside the toolbar while Codex or OpenCode is the target: the API provider list below is still dsh's.</summary>
     public string TargetHint => ProviderWarning.Length > 0 ? string.Empty : SelectedSwitchTarget switch
     {
-        SwitchTarget.Codex => "API 已同步给 Codex（仅 Responses）：点“切换”使用",
-        SwitchTarget.OpenCode => "API 已同步给 OpenCode，可直接选用",
-        SwitchTarget.Pi => "API 已同步给 pi，可直接选用",
+        SwitchTarget.Codex => "Codex：导入 Responses API 后可切换",
+        SwitchTarget.OpenCode => "OpenCode：导入勾选的账号和 API",
+        SwitchTarget.Omp => "OMP：在模型列表中选择同步的 API",
+        SwitchTarget.Pi => "Pi：导入一个登录或多个 API",
         _ => string.Empty,
     };
 
@@ -257,8 +266,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             var snapshot = await Task.Run(() => _services.LoadSnapshotAsync()).ConfigureAwait(true);
             ApplySnapshot(snapshot);
             StatusText = "已读取 " + snapshot.Accounts.Count + " 个账号。";
-            _ = CheckReferencesAsync();
-            if (_backgroundWork) { _ = ShareApisAsync(); }
+            if (SelectedSwitchTarget == SwitchTarget.Dsh) _ = CheckReferencesAsync();
         }
         catch (Exception ex)
         {
@@ -271,29 +279,31 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         }
     }
 
-    private int _sharing;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTargetReadReport))]
+    private string _targetReadReport = string.Empty;
 
-    /// <summary>
-    /// After every read: dsh's API list is written into OpenCode and Codex in the background, so an API added, edited or
-    /// removed here is the same in all three. Only problems are shown; a missing OpenCode or Codex is not one.
-    /// </summary>
-    private async Task ShareApisAsync()
+    public bool HasTargetReadReport => TargetReadReport.Length > 0;
+
+    [RelayCommand]
+    private async Task ReadTargetAsync()
     {
-        if (Interlocked.Exchange(ref _sharing, 1) == 1) { return; }
+        if (IsBusy) return;
+        var target = SelectedSwitchTarget;
+        IsBusy = true;
         try
         {
-            var result = await Task.Run(() => _services.ShareApisAsync()).ConfigureAwait(true);
-            PersistSettings();
-            if (result.Notes.Count > 0) { StatusText = string.Join("；", result.Notes); }
+            var report = await Task.Run(() => _services.ReadTargetAsync(target));
+            if (target != SelectedSwitchTarget) return;
+            TargetReadReport = report.TrimEnd();
+            StatusText = report.Split(Environment.NewLine)[0];
         }
         catch (Exception ex)
         {
-            _services.Log.Warn("同步 API 失败：" + _services.Secrets.Redact(ex.Message));
+            if (target != SelectedSwitchTarget) return;
+            TargetReadReport = StatusText = target.Display() + " 读取失败：" + _services.Secrets.Redact(ex.Message);
         }
-        finally
-        {
-            Interlocked.Exchange(ref _sharing, 0);
-        }
+        finally { IsBusy = false; }
     }
 
     private void ApplySnapshot(AccountSnapshot snapshot)
@@ -967,9 +977,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     // ---- import / export ---------------------------------------------------
 
     [RelayCommand]
+    private void ToggleImportSelection()
+    {
+        var select = ImportRows.Any(row => !row.IsImportSelected);
+        foreach (var row in ImportRows) row.IsImportSelected = select;
+    }
+
+    [RelayCommand]
+    private void ImportExisting()
+    {
+        if (IsBusy) return;
+        _pendingImport = null; _localImport = true; _importTarget = SelectedSwitchTarget;
+        ImportRows.Clear(); ClearImportPlan();
+        foreach (var entry in Accounts.Where(r => (r.IsCodex || r.IsApi) && r.Row.CredentialId.Length > 0))
+            ImportRows.Add(new AccountRowViewModel(entry.Row, new NoopRowActions()) { IsImportSelected = false });
+        ImportSummary = "从已有配置导入到 " + SelectedSwitchTarget.Display() + "：勾选账号和 API，再确认导入。";
+        ImportPanelVisible = true;
+    }
+
+    [RelayCommand]
     private async Task ImportAsync()
     {
         if (IsBusy) { return; }
+        var target = SelectedSwitchTarget;
         var path = await _dialogs.PickOpenFileAsync("选择 Cockpit 导出文件", "cockpit.json");
         if (string.IsNullOrWhiteSpace(path)) { return; }
 
@@ -978,7 +1008,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         try
         {
             var preview = await Task.Run(() => _services.PreviewAsync(path));
-            _pendingImport = preview;
+            _pendingImport = preview; _localImport = false; _importTarget = target;
             ImportRows.Clear();
             foreach (var item in preview.Rows)
             {
@@ -987,7 +1017,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
 
             LoadImportPlan(preview);
             ImportPanelVisible = true;
-            ImportSummary = "预览 " + preview.Rows.Count + " 条；选择要导入的账号后点击“确认导入”。";
+            ImportSummary = "预览 " + preview.Rows.Count + " 条；勾选账号和 API，导入到 " + target.Display() + "。";
             StatusText = ImportSummary;
         }
         catch (Exception ex)
@@ -1022,7 +1052,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     [RelayCommand]
     private void CancelImport()
     {
-        _pendingImport = null;
+        _pendingImport = null; _localImport = false; _importTarget = null;
         ImportRows.Clear();
         ClearImportPlan();
         ImportPanelVisible = false;
@@ -1033,7 +1063,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private async Task CommitImportAsync()
     {
         if (IsBusy) { return; }
-        if (_pendingImport is null) { return; }
+        if (_pendingImport is null && !_localImport) { return; }
+        if (_importTarget.HasValue && _importTarget != SelectedSwitchTarget) { await _dialogs.ShowWarningAsync("目标已改变", "请重新选择导入来源并预览。"); return; }
         var preview = _pendingImport;
         var selectedKeys = ImportRows
             .Where(r => r.IsImportSelected)
@@ -1046,28 +1077,42 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             return;
         }
 
-        preview.SelectedKeys = selectedKeys;
-        preview.SelectedRepairKeys = ImportRepairs.Where(r => r.IsSelected).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
-        const string modeText = "完整导入（可能覆盖现有令牌）";
-        var confirmed = await _dialogs.ConfirmAsync(
-            "确认导入",
-            "模式：" + modeText + "。写入前会先做加密备份；导入不会切换当前账号。\n\n将只导入已勾选的 " + selected + " / " + ImportRows.Count + " 条。是否继续？");
+        var chosen = ImportRows.Where(r => r.IsImportSelected).ToList();
+        var target = _importTarget;
+        var single = target is SwitchTarget.Dsh or SwitchTarget.Codex or SwitchTarget.Pi;
+        var many = single && chosen.Count(r => r.IsCodex) > 1;
+        if (_localImport && many) { await _dialogs.ShowWarningAsync("只能选择一个登录账号", "该目标只有一个当前登录。请保留一个账号，API 可多选。"); return; }
+        if (preview != null) {
+            preview.SelectedKeys = selectedKeys;
+            preview.SelectedRepairKeys = ImportRepairs.Where(r => r.IsSelected).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+        }
+        var action = target == null ? "写入本地配置" : $"导入到 {target.Value.Display()}";
+        var detail = many ? "多个登录仅保存到本地账号库，不改变目标当前登录。" : single && chosen.Any(r => r.IsCodex) ? "所选登录将成为目标的当前账号。" : "";
+        var confirmed = await _dialogs.ConfirmAsync(action, $"已勾选 {chosen.Count(r => r.IsCodex)} 个账号、{chosen.Count(r => r.IsApi)} 个 API。" + (preview != null ? "先增量更新本地配置。" : "") + detail + "是否继续？");
         if (!confirmed) { return; }
 
         IsBusy = true;
         StatusText = "正在导入 …";
         try
         {
-            var result = await Task.Run(() => _services.ImportAsync(preview)).ConfigureAwait(true);
-            StatusText = "导入完成" + (result.Failed > 0 ? "（失败 " + result.Failed + "）" : "") + "；备份：" + result.Backup;
-            ImportPanelVisible = false;
-            _pendingImport = null;
-            ImportRows.Clear();
-            ClearImportPlan();
-            if (result.Messages.Count > 0)
-            {
-                await _dialogs.ShowInfoAsync("导入结果", string.Join(Environment.NewLine, result.Messages));
+            var messages = new List<string>();
+            List<string> accounts, apis;
+            if (preview != null) {
+                var result = await Task.Run(() => _services.ImportAsync(preview));
+                messages.AddRange(result.Messages);
+                accounts = result.AccountIds; apis = result.ApiIds;
+            } else {
+                accounts = chosen.Where(r => r.IsCodex).Select(r => r.Row.CredentialId).ToList();
+                apis = chosen.Where(r => r.IsApi).Select(r => r.Row.Provider).ToList();
             }
+            if (target.HasValue) {
+                if (many) { accounts.Clear(); messages.Add("多个登录已按本地导入结果处理，未切换当前登录。"); }
+                messages.Add(target.Value.Display() + "：" + await Task.Run(() => _services.ImportToTargetAsync(target.Value, accounts, apis)));
+                PersistSettings();
+            }
+            CancelImport();
+            StatusText = "导入处理完成，请查看逐项结果。";
+            await _dialogs.ShowInfoAsync("导入结果", string.Join(Environment.NewLine, messages));
         }
         catch (Exception ex)
         {

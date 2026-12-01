@@ -215,7 +215,7 @@ public sealed partial class AccountRowViewModel : ObservableObject
     public bool IsCurrent => (IsCodex || IsApi) && Row.TargetCurrent;
 
     /// <summary>Codex accounts always; an API only while Codex is the target (dsh and OpenCode can use every API at once).</summary>
-    public bool CanSwitch => IsCodex || (IsApi && _actions.SelectedSwitchTarget == SwitchTarget.Codex);
+    public bool CanSwitch => (IsCodex && _actions.SelectedSwitchTarget != SwitchTarget.Omp) || (IsApi && _actions.SelectedSwitchTarget == SwitchTarget.Codex);
 
     public string SwitchText => IsApi ? "切换" : "切号";
 

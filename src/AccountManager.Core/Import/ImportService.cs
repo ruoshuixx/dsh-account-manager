@@ -85,6 +85,8 @@ public sealed class ImportResult
     public string Backup = string.Empty;
 
     public int Failed;
+    public List<string> AccountIds = new();
+    public List<string> ApiIds = new();
 
     public List<string> Messages = new();
 }
@@ -411,6 +413,7 @@ public sealed class ImportService
         Report(messages, "加密备份：" + backup, LogLevel.Info);
 
         var failed = 0;
+        var accountIds = new List<string>();
         var apiWritten = new List<ImportRow>();
         for (var i = 0; i < rows.Count; i++)
         {
@@ -444,6 +447,7 @@ public sealed class ImportService
 
                 if (oldValue is not null && SameCredential(oldValue, row.Value))
                 {
+                    accountIds.Add(oldId!);
                     Report(messages, row.Label + "：凭据相同，跳过更新。", LogLevel.Info);
                     continue;
                 }
@@ -454,6 +458,7 @@ public sealed class ImportService
                     var newExpires = JsonNum.ToLong(JsonMerge.Get(row.Value, "expires")) ?? 0;
                     if (oldExpires > newExpires)
                     {
+                        accountIds.Add(oldId!);
                         Report(messages, row.Label + "：备份令牌到期时间早于现有令牌，为避免回滚，保留现有凭据。", LogLevel.Warn);
                         continue;
                     }
@@ -481,6 +486,7 @@ public sealed class ImportService
                     }
                 }
 
+                accountIds.Add(createdId);
                 Report(messages, row.Label + "：" + (old is not null ? "更新成功" : "导入成功"), LogLevel.Info);
             }
             catch (Exception ex)
@@ -524,7 +530,7 @@ public sealed class ImportService
         await MergeSubagentRoutesAsync(preview, credentials, messages, cancellationToken).ConfigureAwait(false);
 
         Report(messages, "完成。失败或需检查：" + failed + "。保存成功不代表令牌/API 已联网验证。", failed > 0 ? LogLevel.Warn : LogLevel.Info);
-        return new ImportResult { Backup = backup, Failed = failed, Messages = messages };
+        return new ImportResult { Backup = backup, AccountIds = accountIds, ApiIds = apiWritten.Select(r => r.Provider).ToList(), Failed = failed, Messages = messages };
     }
 
     // ------------------------------------------------------------------

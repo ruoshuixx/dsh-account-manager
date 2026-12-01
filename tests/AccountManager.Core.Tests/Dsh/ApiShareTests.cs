@@ -31,6 +31,24 @@ public class ApiShareTests
         return f;
     }
 
+    [Fact]
+    public async Task SelectedImportsMergeWithoutChangingOtherTargetsOrTheActiveLogin()
+    {
+        using var f = await SetupAsync();
+        await f.Share.ImportSelectedAsync(SwitchTarget.OpenCode, [Chat], [], default);
+        Assert.Null(f.OpenCodeConfig.Read()!["providers"]![Responses]);
+        await f.Share.ImportSelectedAsync(SwitchTarget.OpenCode, [Responses], [], default);
+        Assert.NotNull(f.OpenCodeConfig.Read()!["providers"]![Chat]);
+        Assert.Null(f.CodexApi.LoadState()["catalog"]);
+        var original = f.OpenCodeApi.AddLogin("existing@example.test", "acct-existing", "old-refresh", active:true);
+        var id = await f.AddCodexAsync("added@example.test", "acct-added", "new-refresh");
+        var store = (AccountManager.Core.OpenCode.OpenCodeAccountStore)f.OpenCode;
+        await store.ImportAsync(f.Vault.FindById(id)!, default);
+        await store.ImportAsync(f.Vault.FindById(id)!, default);
+        Assert.Equal((string?)original["id"], f.OpenCodeApi.ActiveId);
+        Assert.Equal(2, (await store.ListAsync()).Count);
+    }
+
     // ---- config.toml editing --------------------------------------------------
 
     [Fact]

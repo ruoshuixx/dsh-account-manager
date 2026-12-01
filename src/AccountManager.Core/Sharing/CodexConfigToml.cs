@@ -65,6 +65,8 @@ public sealed class CodexConfigToml
         return true;
     }
 
+    public IEnumerable<string> ProviderIds() => _lines.Select(line => Header.Match(line)).Where(m=>m.Success).Select(m=>NormalizeName(m.Groups[1].Value)).Where(n=>n.StartsWith(ProvidersTable+".",StringComparison.Ordinal)).Select(n=>n[(ProvidersTable.Length+1)..].Split('.')[0]).Distinct();
+
     public bool HasTable(string table, string id) => FindTable(table + "." + id) >= 0;
 
     /// <summary>Reads one string value of a table (null when the table or key is missing).</summary>

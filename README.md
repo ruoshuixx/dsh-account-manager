@@ -1,6 +1,6 @@
 # AI 账号管理（AI Account Manager，原 DSH 账号管理）
 
-给 DeepSeek Harness（**dsh**）、**Codex** 和 **OpenCode** 用的桌面小工具：把同一批 ChatGPT（Codex）账号切给其中一个程序、管理 dsh 的 API 供应商、查询额度、导入导出账号文件。
+给 **dsh、Codex、OpenCode、Pi 和 Oh My Pi（OMP）** 用的桌面小工具：向所选客户端导入 ChatGPT（Codex）登录和自定义 API、查看目标配置、查询额度和导入导出账号文件。
 **同一套 C# / Avalonia 代码，在 Windows 与 Ubuntu 桌面上运行**，界面完全一致。
 
 - 技术栈：.NET 8 + Avalonia 11。
@@ -12,15 +12,18 @@
 
 ## 它能做什么
 
-- **把 Codex 账号切给 Codex / dsh / OpenCode / Pi 之一**：本工具把你所有的 Codex 账号保存在自己的加密账号库里。工具栏“删除”按钮旁有四个单选框 **Codex / dsh / OpenCode / Pi**（圆点在上、名字在下），**永远只选一个**（点已选的那个还是选着；这是“切换目标”，设置会记住，首次默认 Codex）。
+- **读取目标配置**：选好目标后点「读取」，主窗口直接显示该客户端配置里的 Codex 登录和 API 供应商，与下方的管理器本地列表区分；无需确认，也不会触发导入。
+- **导入**：先选 Codex、dsh、OpenCode、Pi 或 OMP，再选「导入 → 从已有配置导入」或「选择文件」。预览中独立勾选账号和 API 后确认。文件来源先更新本地配置，只向目标发送本地成功处理的条目；读取与切换目标不推送。OMP / OpenCode 可多选账号；其他目标只有一个当前登录，从文件导入多个登录时只存入管理器，不选定其中一个。Codex 仅支持 Responses API。
+- **把 Codex 账号切给 Codex / dsh / OpenCode / Pi / OMP 之一**：本工具把你所有的 Codex 账号保存在自己的加密账号库里。工具栏“删除”按钮旁有五个单选框 **Codex / dsh / OpenCode / Pi / OMP**（圆点在上、名字在下），**永远只选一个**（点已选的那个还是选着；这是“切换目标”，设置会记住，首次默认 Codex）。
   切号（手动点「切号」、自动切号、导入或添加时需要把账号设为当前）**只写你选中的那一个程序**，其它几个一个字节都不动：
   - **dsh**：把目标账号写成 dsh 当前的 Codex 凭据（dsh 运行中会热加载，不用重启）。不再顺带写 Codex 的 `auth.json`。
   - **Codex**：把账号写进 `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`，设置里可改目录；Codex CLI 与桌面版共用这个文件，已打开的桌面版需重启才生效）。写之前先加密备份、原子替换并保持 0600、保留文件里其它键；目录不存在（不会创建）、凭据存在系统密钥环、文件只读 / 格式不认识 / 是 API Key 登录时，切号失败并说明原因，什么都不改。
   - **OpenCode**：通过 OpenCode 的命令行（`opencode api …`）把账号设为 OpenCode 里 `openai` 的当前 OAuth 凭据：OpenCode 里已有同一账号的凭据就复用（账号库的令牌更新时先换成新令牌）再激活，没有就新建并激活。需要已安装 OpenCode；找不到命令行时切号失败并提示，设置里的“OpenCode 命令路径”可手动指定（留空自动检测）。
   - **OpenCode 速度选项（Fast）**：同步 API 时，如果装的 OpenCode 不低于 2.0，本工具会在 `opencode.json` 的 `providers.openai`（ChatGPT 订阅登录用的内置提供商）里，给 GPT-6.2 Astra / Sol、GPT-6.1 Sol / Terra、GPT-6 Astra / Luna 各加 `low-fast`、`medium-fast`、`high-fast`、`xhigh-fast`、`max-fast` 五个变体：设置照抄 OpenCode 自己的同强度变体，再加 `service_tier: "priority"`（Codex 的 Fast 用的就是它）。这样不依赖 OpenCode 能否下载 models.dev 目录。已有的同名变体不会被改。OpenCode 不低于 2.4.1 时还会打开 `experimental.model_speeds`（OpenCode 自带的速度选项，要能下载 models.dev 才有内容）；你自己设过的值（包括 `false`）不会被改。写前照常备份。
   - **API 的 Fast 同步给 OpenCode**：dsh 里勾了“Fast”的 API（官方 OpenAI 地址、Responses 协议），同步到 OpenCode 时，对有 Fast 孪生模型的模型，在它的变体里加 `<档位>-fast`：照抄该档位的请求体（`reasoning.effort`），再加 `service_tier: "priority"`；没有档位的模型加一个 `fast` 变体。孪生模型本身不共享（OpenCode 没有 dsh 的 Fast 插件）。取消勾选后，下次同步这些变体就没了。Fast 按官方更高单价计费。
+  - **Oh My Pi (OMP)**：Windows 和 Linux 均支持本地 OMP 19.3。先运行一次 OMP；导入时只合并勾选的 Codex 登录，保留 OMP 原有账号和较新令牌；不显示单一当前账号或切号按钮，由 OMP 自行调度。自定义 API 以 `dsh-managed-` 前缀出现在模型列表；模型定义在 `models.yml`，Key 由 OMP 凭据库保存。
   - **Pi**：把账号写进 pi 的 `auth.json`（`PI_CODING_AGENT_DIR` 指定的目录，默认 `~/.pi/agent`，Windows 为 `%USERPROFILE%\.pi\agent`）里的 `openai-codex`，也就是 pi `/login` 里“OpenAI (ChatGPT Plus/Pro)”那种登录，和 Codex CLI 用同一种令牌。文件里其它内容（别的供应商、API Key）原样保留；写前加 pi 自己的文件锁（`auth.json.lock`）、先做加密备份，写后回读核对。正在运行的 pi 会自动读取新登录，无需重启。没装 pi（没有它的目录）时切号失败并提示，不会替你创建目录。
-  - **API 同步给 pi**：这里的每个 API 都写进 pi 的 `models.json`（自定义供应商：地址、协议 `openai-responses` / `openai-completions`、模型列表），Key 以 `api_key` 存进 pi 的 `auth.json`，不明文写进 `models.json`。推理档位按模型实际支持的写成 pi 的 `thinkingLevelMap`；上下文和最大输出沿用这里记录的值，官方 OpenAI GPT-6 和 DeepSeek 缺省时按官方上限补上。只增删本工具写过的供应商和 Key，你在 pi 里自己加的不动；在这里删掉 API，pi 那边也删掉。写前备份，`auth.json` 照样加 pi 的锁。没装 pi 时跳过。在 pi 里用 `/model` 选用（看名字里的“API · 供应商名”）。Fast 暂不同步给 pi。
+  - **API 同步给 pi**：仅勾选导入的 API 写进 pi 的 `models.json`（自定义供应商：地址、协议 `openai-responses` / `openai-completions`、模型列表），Key 以 `api_key` 存进 pi 的 `auth.json`，不明文写进 `models.json`。推理档位按模型实际支持的写成 pi 的 `thinkingLevelMap`；上下文和最大输出沿用这里记录的值，官方 OpenAI GPT-6 和 DeepSeek 缺省时按官方上限补上。只增删本工具写过的供应商和 Key，你在 pi 里自己加的不动；未勾选的供应商保持不变。写前备份，`auth.json` 照样加 pi 的锁。没装 pi 时跳过。在 pi 里用 `/model` 选用（看名字里的“API · 供应商名”）。Fast 暂不同步给 pi。
   - **API 统一标记**：同一个模型名（如 gpt-6.2-astra）既可能走 ChatGPT 订阅、也可能走 API，所以本工具给所有 API 统一加标记：供应商显示名加“（API）”（如 `OpenAI1（API）`），每个模型显示名写成 `gpt-6.2-astra · API · OpenAI1`（Fast 模型末尾仍是 ` (Fast)`）。dsh 自己的配置、命令行档案、OpenCode、pi、Codex 都用同一套名字；不带 API 字样的就是订阅。只改显示名，供应商编号、Key、地址、模型都不变；名字里本来就有 API 的不重复加；改了供应商名，模型标记跟着更新；导出给 Cockpit 时去掉“（API）”。旧版留下的 `-fast` / `-fast-fast` 别名只在 dsh 里有效，不再同步给 OpenCode、pi、Codex。
   - **为什么只能选一个**：同一个 refresh token 被多个程序同时用，其中一个刷新后，别的程序再用就会报 `refresh_token_reused`。所以切号前如果该账号正是另一个程序（目标之外的 dsh / Codex / OpenCode）当前在用的账号，手动切号会先弹确认说明风险；自动切号直接跳过这类账号。
   - 切号前，先把 dsh、Codex 的 `auth.json`、OpenCode、pi 里同一账号**较新**的令牌写回账号库（用 Codex 自己登录、账号库里还没有的账号也会先收进账号库），保证账号库里永远是最新的 refresh token。

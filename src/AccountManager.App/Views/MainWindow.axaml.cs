@@ -66,6 +66,7 @@ public partial class MainWindow : Window
         TargetDshBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetDsh);
         TargetCodexBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetCodex);
         TargetOpenCodeBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetOpenCode);
+        TargetOmpBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetOmp);
         TargetPiBox.SetCurrentValue(RadioButton.IsCheckedProperty, vm.SwitchTargetPi);
     }
 

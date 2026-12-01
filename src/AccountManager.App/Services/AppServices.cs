@@ -48,15 +48,16 @@ public sealed class AppServices : IAddAccountServices
         };
         OpenCodeCli = new OpenCodeCli(new OpenCodeCliOptions { CliPath = settings.OpenCodeCliPath }, Secrets, Log);
         var openCodeCredentials = openCodeApi ?? new OpenCodeApi(OpenCodeCli, Secrets);
-        OpenCodeAccounts = new OpenCodeAccountStore(openCodeCredentials, Secrets, Log);
+        OpenCodeAccounts = new OpenCodeAccountStore(openCodeCredentials, Secrets, Log, Backups);
         CodexApi = new CodexApiConfig(CodexCli, Backups, Path.Combine(Vault.Directory, "codex-api.json"));
         // Tests (an app-data directory given) never look at the real ~/.pi: an unset directory points into their own folder.
         var testPiDir = appDataDirectory is null ? null : Path.Combine(appDataDirectory, "pi-agent");
         Pi = new AccountManager.Core.Pi.PiAuthStore(Backups, dirOverride: () => Settings.PiAgentDir ?? testPiDir);
-        Share = new ApiShareService(Backend, CodexApi, openCodeCredentials, openCodeConfig ?? new OpenCodeConfigFile(OpenCodeCli), Secrets, Log, Backups,
-            openCodeApi is null ? OpenCodeCli.GetVersionAsync : null, new AccountManager.Core.Pi.PiApiSync(Pi, Backups, Log));
+        var omp = _omp = appDataDirectory is null ? new AccountManager.Core.Pi.OmpStore(Backups) : null;
+        Share = new ApiShareService(Backend, CodexApi, openCodeCredentials, _targetConfig = openCodeConfig ?? new OpenCodeConfigFile(OpenCodeCli), Secrets, Log, Backups,
+            openCodeApi is null ? OpenCodeCli.GetVersionAsync : null, new AccountManager.Core.Pi.PiApiSync(Pi, Backups, Log), omp);
         Mirror = new DshProfileMirror(() => Backend.Home, Backups, Log);
-        Targets = new SwitchTargets(Backend, Vault, CodexCli, OpenCodeAccounts, Secrets, Log, () => Settings.SwitchTarget, CodexApi, Pi);
+        Targets = new SwitchTargets(Backend, Vault, CodexCli, OpenCodeAccounts, Secrets, Log, () => Settings.SwitchTarget, CodexApi, Pi, omp);
         Backend.TargetRefresher = Targets.RefreshIfCurrentAsync;
         References = new ReferenceService(Backend, Verifier, Backups, Secrets, Log);
         SubagentRoutes = new SubagentRouteService(() => Backend.Home, Backups, Secrets, Log);
@@ -98,7 +99,7 @@ public sealed class AppServices : IAddAccountServices
 
     public OpenCodeCli OpenCodeCli { get; }
 
-    public IOpenCodeAccounts OpenCodeAccounts { get; }
+    public OpenCodeAccountStore OpenCodeAccounts { get; }
 
     public CodexApiConfig CodexApi { get; }
 
@@ -111,10 +112,11 @@ public sealed class AppServices : IAddAccountServices
     /// </summary>
     public async Task<ShareResult> ShareApisAsync(CancellationToken ct = default)
     {
-        var previous = new SharedState(Settings.SharedOpenCodeApis.ToList(), Settings.SharedCodexApis.ToList(), Settings.SharedPiApis.ToList());
+        var previous = new SharedState(Settings.SharedOpenCodeApis.ToList(), Settings.SharedCodexApis.ToList(), Settings.SharedPiApis.ToList(),Settings.SharedOmpApis.ToList());
         var result = await Share.SyncAsync(previous, ct).ConfigureAwait(false);
         Settings.SharedOpenCodeApis = result.State.OpenCode.ToList();
         Settings.SharedCodexApis = result.State.Codex.ToList();
+        Settings.SharedOmpApis = result.State.Omp?.ToList() ?? new();
         Settings.SharedPiApis = result.State.PiOrEmpty.ToList();
 
         // The dsh CLI's own profile gets the same providers as the desktop profile.
@@ -348,6 +350,63 @@ public sealed class AppServices : IAddAccountServices
 
     public Task<ExportResult> ExportAsync(IReadOnlyList<string> credentialIds, string path, CancellationToken ct = default)
         => Export.ExportAsync(credentialIds, path, ct);
+
+    public async Task<string> ImportToTargetAsync(SwitchTarget target, IReadOnlyList<string> accounts, IReadOnlyList<string> apis, CancellationToken ct = default)
+    {
+        if (Settings.SwitchTarget != target) throw new DshException("目标已改变，请重新预览");
+        var notes = new List<string>();
+        foreach (var api in apis.Distinct())
+        {
+            try {
+                await Share.ImportSelectedAsync(target, [api], Settings.SharedOmpApis, ct);
+                if (target == SwitchTarget.Omp && !Settings.SharedOmpApis.Contains("dsh-managed-"+api)) Settings.SharedOmpApis.Add("dsh-managed-"+api);
+                notes.Add(api + (target == SwitchTarget.Dsh ? "：本地已存在" : "：API 已同步"));
+            } catch(Exception ex) when (ex is not OperationCanceledException) { notes.Add(api + "：未同步，" + Secrets.Redact(ex.Message)); }
+        }
+        if (target == SwitchTarget.Omp && accounts.Count > 0) {
+            try { var count = Targets.SyncOmpAccounts(accounts.Distinct().Select(id => Vault.FindById(id) ?? throw new DshException("账号已不存在")).ToList()); notes.Add($"已核对 {count} 个工作区登录"); }
+            catch(Exception ex) { notes.Add("OMP 登录导入未确认：" + Secrets.Redact(ex.Message)); }
+            return string.Join(Environment.NewLine,notes);
+        }
+        foreach (var id in accounts.Distinct())
+        {
+            try {
+                var record = Vault.FindById(id) ?? throw new DshException("账号已不存在");
+                if (target == SwitchTarget.Omp) { if(Targets.SyncOmpAccounts([record]) != 1) throw new DshException("凭据不完整"); }
+                else if (target == SwitchTarget.OpenCode) await OpenCodeAccounts.ImportAsync(record, ct);
+                else { if (Settings.SwitchTarget != target) throw new DshException("目标已改变"); await Switch.SwitchAsync(id, ct); }
+                notes.Add(id + "：登录已同步");
+            } catch(Exception ex) when(ex is not OperationCanceledException) { notes.Add(id + "：未同步，" + Secrets.Redact(ex.Message)); }
+        }
+        return string.Join(Environment.NewLine, notes);
+    }
+
+    private readonly AccountManager.Core.Pi.OmpStore? _omp;
+    private readonly IOpenCodeConfigFile _targetConfig;
+    public async Task<string> ReadTargetAsync(SwitchTarget target)
+    {
+        var logins = new List<string>(); IEnumerable<string> providers = [];
+        void Login(JsonObject? grant,string? email=null) { if(grant != null) logins.Add((email ?? (string?)grant["email"] ?? VaultCredentialMapper.GrantEmail(grant)) + " · 工作区 " + ((string?)grant["orgId"] ?? (string?)grant["accountId"] ?? "未知")); }
+        switch(target) {
+            case SwitchTarget.Omp:
+                if (_omp?.Available != true) throw new DshException("未找到 OMP 配置");
+                foreach(var g in _omp.Logins()) Login(g); providers = _omp.Providers(); break;
+            case SwitchTarget.OpenCode:
+                foreach(var l in await OpenCodeAccounts.ListAsync(default)) Login(l.Grant,l.Email);
+                var config=(await _targetConfig.ReadAsync()).Config;
+                providers=new[]{"providers","provider"}.SelectMany(k=>(config[k] as JsonObject ?? new()).Select(p=>p.Key)).Distinct(); break;
+            case SwitchTarget.Pi:
+                Login(Pi.ReadCurrent()?.ToGrant()); var path=Path.Combine(Pi.AgentDir,"models.json");
+                if(File.Exists(path) && JsonNode.Parse(File.ReadAllText(path))?["providers"] is JsonObject defs) providers=defs.Select(p=>p.Key); break;
+            case SwitchTarget.Codex:
+                if(CodexCli.CheckUsable(false) is {} issue) throw new DshException(issue.Message);
+                Login(CodexCli.ReadCurrent()?.ToGrant()); providers=CodexApi.Read().ProviderIds(); break;
+            case SwitchTarget.Dsh:
+                Login(Backend.ReadCurrentGrant()); providers=AccountMapper.GetProviderDefinitions(await Backend.GetConfigEntriesAsync()).Keys; break;
+        }
+        var ids=providers.Distinct().Order().ToList();
+        return $"{target.Display()}：{logins.Count} 个 Codex 登录 · {ids.Count} 个 API 供应商" + Environment.NewLine + string.Join(Environment.NewLine,logins.Concat(ids.Select(id=>"API · " + id)));
+    }
 
     public Task<ImportPreview> PreviewAsync(string path, CancellationToken ct = default)
         => Import.PreviewAsync(path, ct);

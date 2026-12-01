@@ -53,12 +53,14 @@ public interface IOpenCodeAccounts
 /// </summary>
 public sealed class OpenCodeAccountStore : IOpenCodeAccounts
 {
+    private readonly BackupService? _backups;
     private readonly IOpenCodeCredentialApi _api;
     private readonly SecretRegistry _secrets;
     private readonly AppLog? _log;
 
-    public OpenCodeAccountStore(IOpenCodeCredentialApi api, SecretRegistry secrets, AppLog? log = null)
+    public OpenCodeAccountStore(IOpenCodeCredentialApi api, SecretRegistry secrets, AppLog? log = null, BackupService? backups = null)
     {
+        _backups = backups;
         _api = api ?? throw new ArgumentNullException(nameof(api));
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
         _log = log;
@@ -101,6 +103,24 @@ public sealed class OpenCodeAccountStore : IOpenCodeAccounts
         }
 
         return logins;
+    }
+
+    public async Task ImportAsync(JsonObject record, CancellationToken ct)
+    {
+        var account = VaultCredentialMapper.BuildGrantPayload(record);
+        var id = (string?)account["accountId"];
+        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty((string?)account["access"]) || string.IsNullOrEmpty((string?)account["refresh"])) throw new OpenCodeException("登录凭据不完整");
+        var before = await ListAsync(ct);
+        var existing = FindSameAccount(before, record, id);
+        if (existing != null && (existing.Refresh == (string?)account["refresh"] || existing.Expires >= VaultCredentialMapper.ExpiresOf(record))) return;
+        var credential = VaultCredentialMapper.ToCredential(record, false, null);
+        var next = "cred_" + Guid.NewGuid().ToString("N");
+        var value = credential["value"]!.AsObject(); _secrets.Register(value);
+        if (_backups != null) _backups.Save(await _api.GetCredentialsAsync(ct), null, null);
+        await CreateExactAsync(next, (string?)credential["label"] ?? "Codex", value, ct, existing?.Active == true);
+        var after = await ListAsync(ct);
+        if (!after.Any(l => l.CredentialId == next && l.Refresh == (string?)account["refresh"]) || before.Any(l => l.Active && !after.Any(n => n.Active && n.CredentialId == (l == existing ? next : l.CredentialId)))) throw new OpenCodeException("OpenCode 凭据回读不一致，已保留旧凭据");
+        if (existing != null) await _api.DeleteCredentialAsync(existing.CredentialId, ct);
     }
 
     public async Task<OpenCodeActivation> ActivateAsync(JsonObject vaultRecord, CancellationToken cancellationToken = default)
@@ -191,11 +211,11 @@ public sealed class OpenCodeAccountStore : IOpenCodeAccounts
     /// Creates the credential under an id chosen up front and activates it. A lost response is not proof of failure:
     /// the id is looked up before giving up, and nothing is retried.
     /// </summary>
-    private async Task CreateExactAsync(string id, string label, JsonObject value, CancellationToken ct)
+    private async Task CreateExactAsync(string id, string label, JsonObject value, CancellationToken ct, bool activate = true)
     {
         try
         {
-            var returned = await _api.CreateCredentialAsync(VaultCredentialMapper.IntegrationId, label, value, true, ct, id).ConfigureAwait(false);
+            var returned = await _api.CreateCredentialAsync(VaultCredentialMapper.IntegrationId, label, value, activate, ct, id).ConfigureAwait(false);
             if (!string.Equals(returned, id, StringComparison.Ordinal)) { throw new OpenCodeException("OpenCode 没有确认新凭据 ID。"); }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

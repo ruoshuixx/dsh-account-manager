@@ -20,7 +20,7 @@ public sealed record SharedModel(string Id, string Name, JsonArray? Variants, bo
 /// <summary>
 /// Managed dsh API ids available to each program. Previous Codex ids also identify legacy per-API tables to remove.
 /// </summary>
-public sealed record SharedState(IReadOnlyCollection<string> OpenCode, IReadOnlyCollection<string> Codex, IReadOnlyCollection<string>? Pi = null)
+public sealed record SharedState(IReadOnlyCollection<string> OpenCode, IReadOnlyCollection<string> Codex, IReadOnlyCollection<string>? Pi = null, IReadOnlyCollection<string>? Omp = null)
 {
     public IReadOnlyCollection<string> PiOrEmpty => Pi ?? Array.Empty<string>();
 
@@ -48,6 +48,7 @@ public sealed class ApiShareService
     private readonly BackupService? _backups;
     private readonly Func<CancellationToken, Task<Version?>>? _openCodeVersion;
     private readonly AccountManager.Core.Pi.PiApiSync? _pi;
+    private readonly AccountManager.Core.Pi.OmpStore? _omp;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     /// <summary>The first OpenCode that has the <c>experimental.model_speeds</c> switch (speed tiers such as Fast for ChatGPT models).</summary>
@@ -56,9 +57,9 @@ public sealed class ApiShareService
     /// <param name="openCodeVersion">Tells the installed OpenCode's version; without it the speed switch is never written (an older OpenCode may reject an unknown key).</param>
     public ApiShareService(IAccountBackend dsh, CodexApiConfig codex, IOpenCodeCredentialApi openCodeApi,
         IOpenCodeConfigFile openCodeConfig, SecretRegistry secrets, AppLog? log = null, BackupService? backups = null,
-        Func<CancellationToken, Task<Version?>>? openCodeVersion = null, AccountManager.Core.Pi.PiApiSync? pi = null)
+        Func<CancellationToken, Task<Version?>>? openCodeVersion = null, AccountManager.Core.Pi.PiApiSync? pi = null, AccountManager.Core.Pi.OmpStore? omp = null)
     {
-        _pi = pi;
+        _pi = pi; _omp = omp;
         _openCodeVersion = openCodeVersion;
         _backups = backups;
         _dsh = dsh ?? throw new ArgumentNullException(nameof(dsh));
@@ -204,8 +205,10 @@ public sealed class ApiShareService
                 }
             }
 
+            var ompIds = previous.Omp ?? Array.Empty<string>();
+            try { if (_omp != null) { (ompIds, var c) = _omp.Sync(apis, ompIds); changed |= c; } } catch (Exception ex) when (ex is not OperationCanceledException) { notes.Add("API 未同步到 OMP：" + _secrets.Redact(ex.Message)); }
             foreach (var note in notes) { _log?.Warn(note); }
-            return new ShareResult(new SharedState(openCode, codex, piShared), notes, changed);
+            return new ShareResult(new SharedState(openCode, codex, piShared, ompIds), notes, changed);
         }
         finally
         {
@@ -214,6 +217,28 @@ public sealed class ApiShareService
     }
 
     // ---- Codex ---------------------------------------------------------------
+
+    public async Task ImportSelectedAsync(AccountManager.Core.Accounts.SwitchTarget target, IReadOnlyCollection<string> ids, IReadOnlyCollection<string> ownedOmp, CancellationToken ct)
+    {
+        if (ids.Count == 0) return;
+        var apis = (await ReadDshAsync(ct)).Where(a => ids.Contains(a.Id)).ToList();
+        if (apis.Count != ids.Distinct().Count()) throw new DshException("所选 API 已不存在或缺少密钥");
+        foreach (var api in apis) _secrets.RegisterValue(api.Key);
+        switch (target)
+        {
+            case Accounts.SwitchTarget.Dsh: return;
+            case Accounts.SwitchTarget.Codex:
+                if (!_codex.Available || apis.Any(a => !a.UsesResponses || a.Models.Count == 0 || !CodexApiConfig.CanUse(a.Id))) throw new DshException("Codex 未安装，或所选 API 不支持：需要 Responses 协议和可用模型");
+                var state = _codex.LoadState(); _codex.Update(t => CodexApiConfig.Migrate(t, ids.ToHashSet(), apis, state, merge:true)); _codex.SaveState(state); break;
+            case Accounts.SwitchTarget.OpenCode: await SyncOpenCodeAsync(apis, [], ct, selectedOnly:true); break;
+            case Accounts.SwitchTarget.Pi:
+                if (_pi?.Available != true) throw new DshException("未找到 Pi");
+                _pi.Sync(apis, []); break;
+            case Accounts.SwitchTarget.Omp:
+                if (_omp == null || !_omp.Available) throw new DshException("未找到 OMP");
+                _omp.Sync(apis, ids.Select(id => "dsh-managed-"+id).Intersect(ownedOmp).ToList()); break;
+        }
+    }
 
     private (IReadOnlyCollection<string> Shared, bool Changed) SyncCodex(IReadOnlyList<SharedApi> apis, IReadOnlyCollection<string> previous)
     {
@@ -231,7 +256,7 @@ public sealed class ApiShareService
     // ---- OpenCode ------------------------------------------------------------
 
     private async Task<(IReadOnlyCollection<string> Shared, bool Changed)> SyncOpenCodeAsync(IReadOnlyList<SharedApi> apis,
-        IReadOnlyCollection<string> previous, CancellationToken ct)
+        IReadOnlyCollection<string> previous, CancellationToken ct, bool selectedOnly = false)
     {
         var wantedIds = apis.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
         var gone = previous.Where(id => !wantedIds.Contains(id)).ToList();
@@ -255,8 +280,7 @@ public sealed class ApiShareService
         }
 
         var openCodeVersion = await TryGetOpenCodeVersionAsync(ct).ConfigureAwait(false);
-        configChanged |= EnsureModelSpeeds(config, openCodeVersion);
-        configChanged |= EnsureFastVariants(config, openCodeVersion);
+        if (!selectedOnly) { configChanged |= EnsureModelSpeeds(config, openCodeVersion); configChanged |= EnsureFastVariants(config, openCodeVersion); }
 
         // Keys first: a provider without its credential would fail in OpenCode, a credential without provider is inert.
         var credentials = (await _openCodeApi.GetCredentialsAsync(ct).ConfigureAwait(false)).OfType<JsonObject>().ToList();
