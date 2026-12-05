@@ -134,9 +134,11 @@
           </StackPanel>
         </Grid>
         <StackPanel Grid.Column="2" Classes="dim" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,0,7,0" IsVisible="{Binding IsCodex}" ToolTip.Tip="{Binding PlanTooltip}">
-          <Border Classes="chip plan" Tag="{Binding PlanTone}" MaxWidth="87" Padding="5,1">
-            <TextBlock Text="{Binding PlanText}" FontSize="11" TextTrimming="CharacterEllipsis" />
-          </Border>
+          <Grid Width="72">
+            <Border Classes="chip plan" Tag="{Binding PlanTone}" HorizontalAlignment="Left" Padding="5,1">
+              <TextBlock Text="{Binding PlanText}" FontSize="11" TextTrimming="CharacterEllipsis" />
+            </Border>
+          </Grid>
           <TextBlock Classes="detail" Text="{Binding SubscriptionDaysText}" MinWidth="38" VerticalAlignment="Center" />
           <Button Classes="resetCount" Content="{Binding ResetCreditsText}" Command="{Binding ResetCommand}"
                   IsVisible="{Binding HasResetCredits}" ToolTip.Tip="{Binding ResetCreditsTooltip}" />
@@ -382,7 +384,7 @@
           <TextBlock Text="运行日志" FontWeight="SemiBold" VerticalAlignment="Center" />
           <Button Grid.Column="1" Classes="mini" Content="打开日志目录" Command="{Binding RevealLogsCommand}" />
           <Button Grid.Column="2" Classes="mini" Content="清空" Command="{Binding ClearLogCommand}" Margin="5,0" />
-          <Button Grid.Column="3" Classes="mini" Content="收起 ▾" Click="OnCollapseLog" />
+          <Button Grid.Column="3" Classes="mini" Content="收起" Click="OnCollapseLog" />
         </Grid>
         <ScrollViewer Grid.Row="1" Margin="0,4,0,0" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <ItemsControl ItemsSource="{Binding LogLines}">
