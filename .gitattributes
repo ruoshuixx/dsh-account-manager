@@ -1,0 +1,7 @@
+# Source and test fixtures compare exact bytes with LF line endings; keep LF on every platform.
+*.cs text eol=lf
+*.axaml text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf

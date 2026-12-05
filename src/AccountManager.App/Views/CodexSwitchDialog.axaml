@@ -1,0 +1,26 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="AccountManager.App.Views.CodexSwitchDialog"
+        Title="切换 Codex 账号" Width="440" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner" Icon="avares://DshAccountManager/Assets/app.ico">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="16" Spacing="8">
+      <TextBlock Text="切换 Codex 账号" FontSize="16" FontWeight="SemiBold" />
+      <TextBlock x:Name="AccountText" TextWrapping="Wrap" />
+      <TextBlock x:Name="WarningText" Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap" />
+      <Button x:Name="DesktopButton" Classes="primary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,8" Click="OnDesktop">
+        <StackPanel Spacing="2">
+          <TextBlock x:Name="DesktopLabel" FontWeight="SemiBold" />
+          <TextBlock x:Name="DesktopHint" FontSize="12" TextWrapping="Wrap" />
+        </StackPanel>
+      </Button>
+      <Button x:Name="CliButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,8" Click="OnCli">
+        <StackPanel Spacing="2">
+          <TextBlock Text="只切换 CLI" />
+          <TextBlock x:Name="CliHint" Classes="subtitle" TextWrapping="Wrap" />
+        </StackPanel>
+      </Button>
+      <Button x:Name="CancelButton" Content="取消" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="12,8" Click="OnCancel" />
+    </StackPanel>
+  </ScrollViewer>
+</Window>

@@ -20,6 +20,9 @@ public sealed partial class AccountActions
     private const string ConfigReloadWarning =
         "配置已写入磁盘；运行中的 dsh 会自动热加载更改。本工具不重启 dsh，也不发送模型验证请求。";
 
+    private bool LocalOnly => _api is DshBackend { LocalOnly: true };
+    private string SaveWarning => LocalOnly ? string.Empty : ConfigReloadWarning;
+
     private readonly IAccountBackend _api;
     private readonly BackupService _backups;
     private readonly SecretRegistry _secrets;
@@ -163,7 +166,7 @@ public sealed partial class AccountActions
         var definitions = await GetViewsAsync(ct).ConfigureAwait(false);
         if (!definitions.TryGetValue(providerIdText, out var existing) || existing is not JsonObject definition)
         {
-            throw new DshException("dsh 配置中找不到该供应商定义；已停止，未修改任何内容。");
+            throw new DshException("本地配置中找不到该供应商定义；已停止，未修改任何内容。");
         }
 
         var oldPackage = GetString(definition, "package");
@@ -197,9 +200,9 @@ public sealed partial class AccountActions
         var backup = _backups.Save(credentials, snapshot.Path, snapshot.Raw);
         _log.Info("已生成加密备份（API 更新）：" + backup);
 
-        // Twins need the plugin: when it cannot be installed none is written (and, if it is not there at all, none is left).
+        // Legacy dsh needs a plugin to use twins; the local store only uses them to track Fast for export to OpenCode.
         var fastNote = string.Empty;
-        if (ApiFastTwins.FindTwins(finalModels, baseUrlText, responses).Count > 0)
+        if (!LocalOnly && ApiFastTwins.FindTwins(finalModels, baseUrlText, responses).Count > 0)
         {
             var ensured = EnsureFastComponent(credentials);
             fastNote = ensured.Note;
@@ -221,7 +224,7 @@ public sealed partial class AccountActions
             throw new DshException("保存供应商配置失败，未做可确认的修改。加密备份：" + backup + "；" + _secrets.Redact(ex.Message));
         }
 
-        // Read back what dsh will see.
+        // Verify the saved definition and key.
         try
         {
             await AssertDefinitionSavedAsync(providerIdText, baseUrlText, finalKeys, expectedPackage, backup, ct).ConfigureAwait(false);
@@ -230,13 +233,13 @@ public sealed partial class AccountActions
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return UpdateResult(ApiCredentialIdOf(providerIdText), providerIdText, backup, false,
-                _secrets.Redact(ex.Message) + " 请手动检查 dsh 配置。", fastNote);
+                _secrets.Redact(ex.Message) + " 请手动检查本地配置。", fastNote);
         }
 
         _log.Info(string.IsNullOrEmpty(newKeyText)
             ? "已更新 API 供应商配置（保留原 Key）：" + providerIdText
             : "已更新 API 供应商并替换 Key：" + providerIdText);
-        return UpdateResult(ApiCredentialIdOf(providerIdText), providerIdText, backup, true, ConfigReloadWarning, fastNote);
+        return UpdateResult(ApiCredentialIdOf(providerIdText), providerIdText, backup, true, SaveWarning, fastNote);
     }
 
     /// <summary>
@@ -315,7 +318,7 @@ public sealed partial class AccountActions
         var definitions = await GetViewsAsync(ct).ConfigureAwait(false);
         if (!definitions.TryGetValue(providerId, out var found) || found is not JsonObject definition)
         {
-            throw new DshException("dsh 配置中找不到该供应商定义；已停止，未删除任何内容。");
+            throw new DshException("本地配置中找不到该供应商定义；已停止，未删除任何内容。");
         }
 
         if (!OpenAiApiProtocol.IsManagedPackage(GetString(definition, "package")))
@@ -363,7 +366,7 @@ public sealed partial class AccountActions
         }
 
         _log.Info("已删除 API 供应商配置：" + providerId);
-        return RemoveResult(true, AccountKind.Api, targetId, providerId, label, backup, ConfigReloadWarning);
+        return RemoveResult(true, AccountKind.Api, targetId, providerId, label, backup, SaveWarning);
     }
 
     // ------------------------------------------------------------------

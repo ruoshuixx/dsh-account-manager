@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json.Nodes;
+using AccountManager.Core.Export;
 using AccountManager.Core.Sync;
 using Xunit;
 
@@ -22,6 +24,7 @@ public class WebDavSharedFolderTests
     private sealed class FakeDav
     {
         public Dictionary<string, List<Entry>> Folders { get; } = new();
+        public Dictionary<string, byte[]> Downloads { get; } = new();
         public List<(string Method, string Path)> Requests { get; } = new();
 
         public HttpClient Http => new(new Handler(this));
@@ -32,6 +35,10 @@ public class WebDavSharedFolderTests
         {
             var path = request.RequestUri!.AbsolutePath;
             Requests.Add((request.Method.Method, path));
+            if (request.Method == HttpMethod.Get)
+                return Downloads.TryGetValue(path, out var bytes)
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) }
+                    : new HttpResponseMessage(HttpStatusCode.NotFound);
             if (request.Method.Method != "PROPFIND") { return new HttpResponseMessage(HttpStatusCode.OK); }
             var folder = path.Replace("/dav", string.Empty);
             if (!Folders.TryGetValue(folder, out var entries)) { return new HttpResponseMessage(HttpStatusCode.NotFound); }
@@ -143,6 +150,35 @@ public class WebDavSharedFolderTests
         Assert.Equal(Legacy + "dsh_2026-10-06_08-00-00.json", found.Path);
     }
 
+    [Theory]
+    [InlineData(Shared, true)]   // Old and new names coexist; the old backup is newer.
+    [InlineData(Legacy, true)]   // Shared folder exists but is empty.
+    [InlineData(Legacy, false)]  // Shared folder does not exist.
+    public async Task RestoresAnOldCloudBackupWithoutRenamingOrWritingIt(string folder, bool sharedExists)
+    {
+        const string old = "dsh_2026-10-22_10-00-00.json";
+        var dav = new FakeDav();
+        if (sharedExists) dav.Folders[Shared] = [];
+        if (folder == Shared) dav.Folders[Shared].Add(new("aimg_2026-10-21_10-00-00.json", Utc(21, 10)));
+        else dav.Folders[Legacy] = [];
+        dav.Folders[folder].Add(new(old, Utc(22, 10)));
+        var backup = new JsonArray(TestAccounts.CockpitOauth("test", "backup@example.test", "acct-legacy", "test-refresh"));
+        dav.Downloads["/dav" + folder + old] = Encoding.UTF8.GetBytes(backup.ToJsonString());
+
+        var source = Assert.IsType<WebDavSource>(await Find(dav));
+        var downloaded = await source.Client.DownloadAsync(source.File.Name);
+        Assert.NotNull(downloaded);
+        using var f = new DshFixture(null, "[]\n");
+        var path = Path.Combine(f.Root, "aimg-download.json");
+        await File.WriteAllBytesAsync(path, downloaded);
+        var preview = await f.Import.PreviewAsync(path);
+        File.Delete(path); // The UI discards the temporary download before the user confirms.
+        Assert.Empty(f.Vault.Load());
+        Assert.Equal(0, (await f.Import.ImportAsync(preview)).Failed);
+        Assert.Single(f.Vault.Load());
+        Assert.All(dav.Requests, r => Assert.True(r.Method is "PROPFIND" or "GET"));
+    }
+
     [Fact]
     public async Task TheLegacyFolderIsNeverWrittenToOrCreatedWhileLookingForAFile()
     {
@@ -180,10 +216,10 @@ public class WebDavSharedFolderTests
     {
         var dav = new FakeDav();
 
-        await dav.Client(Shared).UploadAsync("dsh_2026-10-22_10-00-00.json", new byte[] { 1 });
+        await dav.Client(Shared).UploadAsync(ExportService.GetExportFileName(new DateTime(2026, 10, 22, 10, 0, 0)), new byte[] { 1 });
 
         Assert.Contains(dav.Requests, r => r.Method == "MKCOL" && r.Path == "/dav/AccountManager/");
-        Assert.Contains(dav.Requests, r => r.Method == "PUT" && r.Path == "/dav/AccountManager/dsh_2026-10-22_10-00-00.json");
+        Assert.Contains(dav.Requests, r => r.Method == "PUT" && r.Path == "/dav/AccountManager/aimg_2026-10-22_10-00-00.json");
         Assert.DoesNotContain(dav.Requests, r => r.Path.Contains("DshAccountManager"));
     }
 }

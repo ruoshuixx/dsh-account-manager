@@ -44,7 +44,7 @@ public sealed class AccountSnapshotService
         }
         catch
         {
-            throw new DshException("无法读取 dsh 本地凭据列表；未生成账号快照。");
+            throw new DshException("无法读取本地凭据列表；未生成账号快照。");
         }
 
         _secrets.Register(credentials);

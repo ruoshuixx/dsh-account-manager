@@ -22,14 +22,14 @@ public partial class AddAccountDialog : Window
         };
     }
 
-    public static async Task<AccountAddResult?> ShowAsync(Window owner, AppServices services)
+    public static async Task<AccountAddResult?> ShowAsync(Window owner, AppServices services, bool api)
     {
         var dialog = new AddAccountDialog();
-        await using var vm = new AddAccountViewModel(services, new DialogService(() => dialog));
+        await using var vm = new AddAccountViewModel(services, new DialogService(() => dialog)) { SelectedTabIndex = api ? 1 : 0 };
         dialog.DataContext = vm;
         DialogWindowBounds.Fit(dialog, owner, center: true);
         vm.CloseRequested += (_, _) => dialog.Close();
-        dialog.Opened += async (_, _) => await vm.PrimeAuthorizationAsync();
+        if (!api) { dialog.Opened += async (_, _) => await vm.PrimeAuthorizationAsync(); }
         await dialog.ShowDialog(owner);
         return vm.Result;
     }

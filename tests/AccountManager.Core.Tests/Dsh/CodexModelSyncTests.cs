@@ -54,7 +54,7 @@ public class CodexModelSyncTests
     {
         var handler = new Fake();
         if (responder is not null) { handler.Responder = responder; }
-        return (new CodexModelCatalogClient("dsh-account-manager/9.9.9", new HttpClient(handler)), handler);
+        return (new CodexModelCatalogClient("ai-account-manager/9.9.9", new HttpClient(handler)), handler);
     }
 
     private static JsonObject Cred(string id, bool active, string access, DateTimeOffset expires)
@@ -135,7 +135,7 @@ public class CodexModelSyncTests
         Assert.Equal("acct-1", call.Headers["chatgpt-account-id"]);
         Assert.Equal("application/json", call.Headers["accept"]);
         Assert.Equal("pi", call.Headers["originator"]);
-        Assert.Equal("dsh-account-manager/9.9.9", call.Headers["user-agent"]);
+        Assert.Equal("ai-account-manager/9.9.9", call.Headers["user-agent"]);
 
         foreach (var (status, expected) in new[] { (401, "令牌被拒绝"), (403, "访问被拒绝"), (429, "429"), (500, "500"), (302, "重定向"), (404, "404") })
         {

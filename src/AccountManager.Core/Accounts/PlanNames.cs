@@ -12,9 +12,21 @@ public static class PlanNames
         // Team (Business) workspaces bought in the app report "self_serve_business[_<seat>]"; a Pro seat is the upgraded one.
         if (p.StartsWith(SelfServeBusiness, StringComparison.OrdinalIgnoreCase))
         {
-            var seat = p[SelfServeBusiness.Length..].TrimStart('_');
-            return seat.Contains("pro", StringComparison.OrdinalIgnoreCase) ? "team 高级" : "team";
+            var seat = p.AsSpan(SelfServeBusiness.Length).TrimStart('_');
+            var suffix = seat.IndexOf('_');
+            if (suffix >= 0) { seat = seat[..suffix]; }
+            return seat.Equals("pro", StringComparison.OrdinalIgnoreCase) || seat.Equals("prolite", StringComparison.OrdinalIgnoreCase) || seat.Equals("premium", StringComparison.OrdinalIgnoreCase) ? "TeamPro" : "Team";
         }
-        return p.Equals("business", StringComparison.OrdinalIgnoreCase) ? "team" : p;
+        return p.ToLowerInvariant() switch
+        {
+            "business" or "team" => "Team",
+            "plus" => "Plus",
+            "pro" => "Pro",
+            "free" => "Free",
+            "go" => "Go",
+            "enterprise" => "Enterprise",
+            "edu" => "Edu",
+            _ => p,
+        };
     }
 }

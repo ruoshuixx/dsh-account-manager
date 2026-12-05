@@ -34,9 +34,9 @@ public sealed class ExportService
         _subscriptions = subscriptions;
     }
 
-    /// <summary>Fixed export filename: <c>dsh_yyyy-MM-dd_HH-mm-ss.json</c>.</summary>
+    /// <summary>Default file name for local and WebDAV exports.</summary>
     public static string GetExportFileName(DateTime date)
-        => "dsh_" + date.ToString("yyyy-MM-dd_HH-mm-ss") + ".json";
+        => FormattableString.Invariant($"aimg_{date:yyyy-MM-dd_HH-mm-ss}.json");
 
     /// <summary>
     /// Pure structural check against Cockpit's native CodexAccount serde shape. The optional

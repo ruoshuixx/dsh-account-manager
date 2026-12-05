@@ -108,7 +108,7 @@ public class GitHubUpdateServiceTests
         var request = Assert.Single(handler.Requests);
         Assert.Equal(HttpMethod.Get, request.Method);
         Assert.Equal($"https://api.github.com/repos/{Owner}/{Repo}/releases/latest", request.RequestUri!.AbsoluteUri);
-        Assert.Contains("Updater", request.Headers.UserAgent.ToString(), StringComparison.Ordinal);
+        Assert.Equal("AIAccountManager-Updater", request.Headers.UserAgent.ToString());
         Assert.Contains("application/vnd.github+json", request.Headers.Accept.ToString(), StringComparison.Ordinal);
         Assert.Null(request.Headers.Authorization);
     }

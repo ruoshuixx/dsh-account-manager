@@ -4,24 +4,29 @@ using System.Text;
 using System.Text.Json.Nodes;
 using AccountManager.App.Services;
 using AccountManager.App.ViewModels;
+using AccountManager.App.Views;
 using AccountManager.Core.Accounts;
 using AccountManager.Core.Actions;
 using AccountManager.Core.Models;
 using AccountManager.Core.Dsh;
+using AccountManager.Core.Hermes;
 using AccountManager.Core.Logging;
 using AccountManager.Core.OpenCode;
 using AccountManager.Core.Security;
 using AccountManager.Core.Quota;
 using AccountManager.Core.Sharing;
+using AccountManager.Tests;
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace AccountManager.App.Tests;
 
 /// <summary>
-/// The toolbar's switch target (dsh / Codex / OpenCode tick boxes) at the view-model level, with synthetic accounts in a
-/// temp dsh home, a temp Codex home and an in-memory OpenCode. Nothing real is read or written.
+/// Account selection and switching with an isolated local vault, a temporary Codex home and an in-memory OpenCode.
 /// </summary>
 public sealed class SwitchTargetViewModelTests : IDisposable
 {
@@ -54,22 +59,32 @@ public sealed class SwitchTargetViewModelTests : IDisposable
 
     private string DshCredentials => Path.Combine(_root, "dsh", ".credentials.yaml");
 
-    private AppServices NewServices(AppSettings settings)
+    private AppServices NewServices(AppSettings settings, string? hermesExecutable = null)
     {
-        settings.DshHome = Path.Combine(_root, "dsh");
-        settings.DshProfile = "desktop";
+        CredentialsDocument.Update(DshCredentials, doc => doc.SetRef("UNRELATED_KEY", "legacy-test-key"));
         settings.CodexHome = CodexHome;
         var secrets = new SecretRegistry(false);
         return new AppServices(settings, Path.Combine(_root, "app"), new AppLog(secrets, Path.Combine(_root, "logs")), null, _openCode,
-            new AccountVault(Path.Combine(_root, "app"), Protect, Unprotect), new BackupService(Path.Combine(_root, "backups"), Protect, Unprotect), openCodeConfig: _openCode, codexDesktop: _desktop);
+            new AccountVault(Path.Combine(_root, "app"), Protect, Unprotect), new BackupService(Path.Combine(_root, "backups"), Protect, Unprotect), openCodeConfig: _openCode, codexDesktop: _desktop, hermesExecutable: hermesExecutable);
     }
 
-    /// <summary>A view model on dsh as the target: accounts are seeded first, then a test selects its target.</summary>
+    /// <summary>Start on Codex; tests may select a different client after seeding the vault.</summary>
     private (AppServices Services, MainWindowViewModel Vm, ScriptedDialogs Dialogs) NewVm(bool confirm = true, AccountManager.Core.Updates.GitHubUpdateService? updates = null)
     {
-        var services = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Dsh });
+        var services = NewServices(new AppSettings());
         var dialogs = new ScriptedDialogs { Confirm = confirm };
         return (services, new MainWindowViewModel(services, dialogs, startBackgroundWork: false, settingsStore: new SettingsStore(_settingsPath), updates: updates), dialogs);
+    }
+
+    [AvaloniaFact]
+    public async Task CheckingForUpdatesFromSettingsShowsTheManualCheckResult()
+    {
+        var (_, vm, dialogs) = NewVm(updates: UpdatesReturning(() => ReleaseResponse("0.0.1")));
+        await vm.OpenSettingsCommand.ExecuteAsync(null);
+        var settings = Assert.IsType<SettingsInput>(dialogs.LastSettingsInput);
+        var check = Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(settings.CheckUpdatesCommand);
+        await check.ExecuteAsync(null);
+        Assert.Contains("暂无更新", Assert.Single(dialogs.Infos));
     }
 
     // ---- the reminder at every start ----------------------------------------------------------
@@ -146,6 +161,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var claims = new JsonObject
         {
             ["exp"] = exp,
+            ["sub"] = email,
             ["https://api.openai.com/auth"] = new JsonObject { ["chatgpt_account_id"] = accountId, ["chatgpt_plan_type"] = plan },
             ["https://api.openai.com/profile"] = new JsonObject { ["email"] = email },
         };
@@ -176,6 +192,111 @@ public sealed class SwitchTargetViewModelTests : IDisposable
             ["last_refresh"] = "2026-10-01T10:00:00Z",
         }.ToJsonString() + "\n");
     }
+
+    private string InitializeHermes(AppServices services)
+    {
+        var home = Path.Combine(_root, "hermes");
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "config.yaml"), "model: {}");
+        services.Settings.HermesHome = home;
+        return Path.Combine(home, "auth.json");
+    }
+
+    [AvaloniaFact]
+    public async Task HermesCanImportSeveralCheckedCodexLoginsFromOneExportWithoutWritingTheVault()
+    {
+        var (services, vm, dialogs) = NewVm();
+        var authPath = InitializeHermes(services);
+        vm.SwitchTargetHermes = true;
+        Assert.Equal(SwitchTarget.Hermes, new SettingsStore(_settingsPath).Load().SwitchTarget);
+        var file = Path.Combine(_root, "accounts.json");
+        var export = new JsonArray(CockpitLogin("one", "team-a"), CockpitLogin("two", "team-b"),
+            CockpitLogin("three", "team-c"), CockpitLogin("one", "team-a"),
+            new JsonObject { ["auth_mode"] = "apikey", ["id"] = "api-demo", ["openai_api_key"] = "test-key", ["api_base_url"] = "https://example.test/v1" },
+            new JsonObject { ["auth_mode"] = "oauth", ["email"] = "missing-token@example.test" });
+        var source = export.ToJsonString();
+        File.WriteAllText(file, source);
+        dialogs.OpenFile = file;
+
+        await vm.ImportCommand.ExecuteAsync(null);
+        Assert.Equal(4, vm.ImportRows.Count);
+        Assert.All(vm.ImportRows, row => Assert.True(row.IsCodex));
+        Assert.Contains(authPath, vm.ImportNotes);
+        Assert.Contains("1 个 API", vm.ImportNotes);
+        Assert.Contains("1 个无效登录", vm.ImportNotes);
+        Assert.True(vm.HasImportNotes);
+        vm.ImportRows[2].IsImportSelected = false;
+        await vm.CommitImportCommand.ExecuteAsync(null);
+
+        Assert.Empty(dialogs.Warnings);
+        Assert.Contains("同时续期", Assert.Single(dialogs.Confirms));
+        Assert.Contains("新增 2，已存在 1", Assert.Single(dialogs.Infos));
+        Assert.Equal(source, File.ReadAllText(file));
+        Assert.Empty(services.Vault.Load());
+        Assert.Empty(services.Backups.ListBackups());
+        var pool = JsonNode.Parse(File.ReadAllText(authPath))!["credential_pool"]!["openai-codex"]!.AsArray();
+        Assert.Equal(new[] { "refresh-one", "refresh-two" }, pool.Select(r => r!["refresh_token"]!.GetValue<string>()));
+        Assert.Equal("Hermes 已找到 · 池中 2 个号、0 个 API", vm.TargetStatusText);
+        Assert.DoesNotContain("refresh-one", File.ReadAllText(services.Log.RunLogPath));
+    }
+
+    [AvaloniaFact]
+    public async Task StagedHermesAdditionsDoNotFollowAChangedDestination()
+    {
+        var (services, vm, dialogs) = NewVm();
+        var original = InitializeHermes(services);
+        vm.SwitchTargetHermes = true;
+        await AddAsync(services, "one@example.test", "team-a", "one-token", activate: false);
+        await AddAsync(services, "two@example.test", "team-b", "two-token", activate: false);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.Equal(2, vm.Accounts.Count);
+        foreach (var row in vm.Accounts.ToArray()) { row.JoinPoolCommand.Execute(null); }
+        Assert.Equal(2, vm.PendingPoolCount);
+        Assert.False(File.Exists(original));
+
+        var changed = Path.Combine(_root, "changed-hermes");
+        Directory.CreateDirectory(changed);
+        File.WriteAllText(Path.Combine(changed, "config.yaml"), "model: {}");
+        services.Settings.HermesHome = changed;
+        await vm.WritePoolCommand.ExecuteAsync(null);
+        Assert.True(vm.HasPendingPoolChanges);
+        Assert.Contains(dialogs.Warnings, warning => warning.Contains("重新预览"));
+        Assert.False(File.Exists(original));
+        Assert.False(File.Exists(Path.Combine(changed, "auth.json")));
+
+        services.Settings.HermesHome = Path.GetDirectoryName(original);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        foreach (var row in vm.Accounts.Where(row => row.CanJoinPool).ToArray()) { row.JoinPoolCommand.Execute(null); }
+        await vm.WritePoolCommand.ExecuteAsync(null);
+        var pool = JsonNode.Parse(File.ReadAllText(original))!["credential_pool"]!["openai-codex"]!.AsArray();
+        Assert.Equal(new[] { "one-token", "two-token" }, pool.Select(row => (string)row!["refresh_token"]!).Order());
+        Assert.False(vm.HasPendingPoolChanges);
+    }
+
+    [AvaloniaFact]
+    public async Task LeavingAHermesDraftRequiresDiscardAndNeverWritesIt()
+    {
+        var (services, vm, dialogs) = NewVm(confirm: false);
+        var auth = InitializeHermes(services);
+        vm.SwitchTargetHermes = true;
+        await AddAsync(services, "one@example.test", "team-a", "one-token", activate: false);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.Single(vm.Accounts).JoinPoolCommand.Execute(null);
+        vm.SwitchTargetPi = true;
+        Assert.True(vm.SwitchTargetHermes);
+        Assert.Equal(1, vm.PendingPoolCount);
+        dialogs.Confirm = true;
+        vm.SwitchTargetPi = true;
+        Assert.True(vm.SwitchTargetPi);
+        Assert.False(vm.HasPendingPoolChanges);
+        Assert.False(File.Exists(auth));
+    }
+
+    private static JsonObject CockpitLogin(string name, string workspace) => new()
+    {
+        ["auth_mode"] = "oauth", ["email"] = name + "@example.test", ["account_id"] = workspace,
+        ["tokens"] = new JsonObject { ["access_token"] = Jwt(name + "@example.test", workspace), ["refresh_token"] = "refresh-" + name },
+    };
 
     private byte[] WriteProjectState()
     {
@@ -215,7 +336,8 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var added = await services.Actions.CreateManagedApiProviderAsync(AccountActions.NewApiProviderId(), "测试 API",
             "https://api.example.test/v1", new[] { "test-model" }, "fake-api-key", useResponses: true);
         Assert.True(added.Saved && added.Complete, added.Warning);
-        await services.ShareApisAsync();
+        var report = await services.ImportToTargetAsync(SwitchTarget.Codex, [], [added.ProviderID]);
+        Assert.Contains("API 已同步", report);
         return added.CredentialID;
     }
 
@@ -225,113 +347,114 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     public void ExactlyOneBoxIsTickedAndUntickingTheSelectedOneIsRefused()
     {
         var (_, vm, _) = NewVm();
-        var changed = new List<string>();
-        ((INotifyPropertyChanged)vm).PropertyChanged += (_, e) => changed.Add(e.PropertyName!);
-        void AssertOnly(bool dsh, bool codex, bool openCode)
-        {
-            Assert.Equal((dsh, codex, openCode), (vm.SwitchTargetDsh, vm.SwitchTargetCodex, vm.SwitchTargetOpenCode));
-        }
-
-        AssertOnly(true, false, false); // these tests start on dsh
-
-        vm.SwitchTargetCodex = true;
-        AssertOnly(false, true, false);
-        Assert.Equal(SwitchTarget.Codex, vm.SelectedSwitchTarget);
+        Assert.True(vm.SwitchTargetCodex);
 
         vm.SwitchTargetOpenCode = true;
-        AssertOnly(false, false, true);
+        Assert.False(vm.SwitchTargetCodex);
+        Assert.True(vm.SwitchTargetOpenCode);
 
-        changed.Clear();
-        vm.SwitchTargetOpenCode = false; // the user clicks the ticked box: it stays ticked ...
-        AssertOnly(false, false, true);
-        Assert.Contains(nameof(MainWindowViewModel.SwitchTargetOpenCode), changed); // ... and the binding is told so
+        vm.SwitchTargetOpenCode = false;
+        Assert.True(vm.SwitchTargetOpenCode);
 
-        vm.SwitchTargetDsh = false; // un-ticking a box that is not ticked changes nothing
-        AssertOnly(false, false, true);
-
-        vm.SwitchTargetDsh = true;
-        AssertOnly(true, false, false);
+        vm.SwitchTargetOmp = true;
+        Assert.False(vm.SwitchTargetOpenCode);
+        Assert.Equal(SwitchTarget.Omp, vm.SelectedSwitchTarget);
     }
 
     [AvaloniaFact]
     public void TheChoiceIsPersistedAndSurvivesAReload()
     {
         var (services, vm, _) = NewVm();
-        vm.SwitchTargetCodex = true;
+        vm.SwitchTargetPi = true;
 
-        Assert.Equal(SwitchTarget.Codex, new SettingsStore(_settingsPath).Load().SwitchTarget);
-        Assert.Contains("\"SwitchTarget\": \"Codex\"", File.ReadAllText(_settingsPath));
+        Assert.Equal(SwitchTarget.Pi, new SettingsStore(_settingsPath).Load().SwitchTarget);
+        Assert.Contains("\"SwitchTarget\": \"Pi\"", File.ReadAllText(_settingsPath));
 
         var reloaded = NewServices(new SettingsStore(_settingsPath).Load());
         var vm2 = new MainWindowViewModel(reloaded, new ScriptedDialogs(), startBackgroundWork: false, settingsStore: new SettingsStore(_settingsPath));
-        Assert.True(vm2.SwitchTargetCodex);
-        Assert.False(vm2.SwitchTargetDsh || vm2.SwitchTargetOpenCode);
+        Assert.True(vm2.SwitchTargetPi);
+        Assert.False(vm2.SwitchTargetCodex || vm2.SwitchTargetOmp || vm2.SwitchTargetOpenCode);
         _ = services;
     }
 
     [AvaloniaFact]
-    public void TheApiListHintShowsOnlyForCodexAndOpenCodeAndYieldsToAWarning()
+    public void ProviderWarningsAppearInTheStatusBar()
     {
         var (_, vm, _) = NewVm();
-        Assert.Equal(string.Empty, vm.TargetHint);
-
-        vm.SwitchTargetOpenCode = true;
-        Assert.Contains("OpenCode", vm.TargetHint);
-
-        vm.SwitchTargetCodex = true;
-        Assert.Contains("Responses", vm.TargetHint);
-
         vm.ProviderWarning = "供应商缺少 Key";
-        Assert.Equal(string.Empty, vm.TargetHint);
+        Assert.True(vm.HasStatusWarning);
+        Assert.Contains("供应商缺少 Key", vm.DisplayStatusText);
 
         vm.ProviderWarning = string.Empty;
-        vm.SwitchTargetDsh = true;
-        Assert.Equal(string.Empty, vm.TargetHint);
+        vm.SwitchTargetOmp = true;
+        Assert.False(vm.HasStatusWarning);
     }
 
     // ---- the "当前" marker -------------------------------------------------------
 
     [AvaloniaTheory]
-    [InlineData(SwitchTarget.Dsh, "A")]
     [InlineData(SwitchTarget.Codex, "B")]
     [InlineData(SwitchTarget.OpenCode, "C")]
     public async Task TheCurrentMarkerFollowsTheSelectedTarget(SwitchTarget target, string expected)
     {
         var (services, vm, _) = NewVm();
-        var a = await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
+        await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: false);
         var b = await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         var c = await AddAsync(services, "c@example.test", "acct-3", "refresh-c", activate: false);
         WriteCodexLogin("b@example.test", "acct-2", "refresh-b");
         _openCode.AddLogin("c@example.test", "acct-3", "refresh-c", active: true);
-        var ids = new Dictionary<string, string> { ["A"] = a, ["B"] = b, ["C"] = c };
+        var ids = new Dictionary<string, string> { ["B"] = b, ["C"] = c };
 
         vm.SelectSwitchTargetForTest(target);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
 
         var current = Assert.Single(vm.Accounts, r => r.IsCurrent);
+        Assert.True(current.CanSwitch);
         Assert.Equal(ids[expected], current.Row.CredentialId);
-        Assert.Contains(target.Display(), vm.CurrentText);
+        Assert.Equal(target.Display() + " 已找到", vm.TargetStatusText);
         Assert.Equal(ids[expected], vm.Accounts[0].Row.CredentialId); // the current account is pinned first
     }
 
     // ---- switching ---------------------------------------------------------------
 
+    [AvaloniaTheory]
+    [InlineData(SwitchTarget.OpenCode)]
+    [InlineData(SwitchTarget.Pi)]
+    public async Task SwitchingTheDisplayedCurrentLoginRechecksTheActualTarget(SwitchTarget target)
+    {
+        var (services, vm, _) = NewVm();
+        Directory.CreateDirectory(services.Pi.AgentDir);
+        _openCode.Available = true;
+        var first = await AddAsync(services, "first@example.test", "acct-1", "refresh-first", false);
+        var second = await AddAsync(services, "second@example.test", "acct-2", "refresh-second", false);
+        vm.SelectSwitchTargetForTest(target);
+        await services.SwitchAsync(first);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        var row = Row(vm, first);
+        Assert.True(row.IsCurrent && row.CanSwitch);
+
+        await services.SwitchAsync(second); // External change since the snapshot was displayed.
+        await row.SwitchCommand.ExecuteAsync(null);
+        Assert.Equal(first, (await services.Targets.GetCurrentAsync(target)).Id);
+    }
+
     [AvaloniaFact]
     public async Task ASharedAccountAsksFirstAndDecliningChangesNothing()
     {
         var (services, vm, dialogs) = NewVm(confirm: false);
-        var a = await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true); // dsh uses A
+        var a = await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: false);
+        _openCode.AddLogin("a@example.test", "acct-1", "refresh-a", active: true);
         await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         WriteCodexLogin("b@example.test", "acct-2", "refresh-b");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var codexBefore = File.ReadAllBytes(CodexAuth);
         var dshBefore = File.ReadAllBytes(DshCredentials);
 
         await vm.SwitchAsync(Row(vm, a));
 
         Assert.Single(dialogs.Confirms);
-        Assert.Contains("dsh", dialogs.Confirms[0]);
+        Assert.Contains("OpenCode", dialogs.Confirms[0]);
         Assert.Contains("refresh_token_reused", dialogs.Confirms[0]);
         Assert.Equal(codexBefore, File.ReadAllBytes(CodexAuth));
         Assert.Equal(dshBefore, File.ReadAllBytes(DshCredentials));
@@ -342,11 +465,12 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     public async Task ConfirmingTheSharedSwitchWritesOnlyTheSelectedTargetAndSaysWhich()
     {
         var (services, vm, dialogs) = NewVm(confirm: true);
-        var a = await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
+        var a = await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: false);
+        _openCode.AddLogin("a@example.test", "acct-1", "refresh-a", active: true);
         await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         WriteCodexLogin("b@example.test", "acct-2", "refresh-b");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var dshBefore = File.ReadAllBytes(DshCredentials);
 
         await vm.SwitchAsync(Row(vm, a));
@@ -365,17 +489,18 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     [InlineData(true, false)]
     public async Task ARunningDesktopIsStoppedBeforeWritingAndStartedAfterSharingOnlyWhenConfirmed(bool api, bool restart)
     {
-        var (services, vm, dialogs) = NewVm(confirm: restart);
+        var (services, vm, dialogs) = NewVm();
+        dialogs.Choice = restart ? CodexSwitchChoice.Desktop : CodexSwitchChoice.CliOnly;
         await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         var b = await AddSwitchRowAsync(services, api);
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var authBefore = File.ReadAllBytes(CodexAuth);
         var configBefore = services.CodexApi.ReadText();
         var stateBefore = WriteProjectState();
         TrackCodexOrder(services);
-        dialogs.OnConfirm = () =>
+        dialogs.OnChoose = () =>
         {
             Assert.Equal(authBefore, File.ReadAllBytes(CodexAuth));
             Assert.Equal(configBefore, services.CodexApi.ReadText());
@@ -397,9 +522,10 @@ public sealed class SwitchTargetViewModelTests : IDisposable
 
         await vm.SwitchAsync(Row(vm, b));
 
-        var prompt = Assert.Single(dialogs.Confirms);
-        Assert.StartsWith("关闭 Codex 测试版", prompt);
-        Assert.Contains("切换需要先关闭 Codex 测试版，再写入新账号并重新打开。现在关闭吗？正在进行的对话或任务会被中断。", prompt);
+        var prompt = Assert.Single(dialogs.SwitchPrompts);
+        Assert.Equal(CodexClientState.DesktopRunning, prompt.Client);
+        Assert.Equal(api, prompt.IsApi);
+        Assert.Empty(dialogs.Confirms);
         if (api) { Assert.NotEqual(configBefore, services.CodexApi.ReadText()); }
         else { Assert.Contains("refresh-b", File.ReadAllText(CodexAuth)); }
         Assert.Equal(restart ? 1 : 0, _desktop.Stops);
@@ -407,7 +533,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         Assert.Equal(0, _desktop.Restarts);
         Assert.Equal(restart ? new[] { "Stop", "Write", "Share", "Start" } : new[] { "Write" }, _desktop.Order);
         Assert.Empty(dialogs.Warnings);
-        Assert.Contains(restart ? "已启动 Codex 桌面版" : "重启后才生效", vm.StatusText);
+        Assert.Contains(restart ? "已启动 Codex 桌面版" : "桌面版未改动", vm.StatusText);
         if (!restart)
         {
             Assert.Equal(stateBefore, File.ReadAllBytes(CodexState));
@@ -423,7 +549,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var b = await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         WriteCodexLogin("b@example.test", "acct-2", "refresh-b");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         Assert.True(Row(vm, b).IsCurrent);
         var authBefore = File.ReadAllBytes(CodexAuth);
         WriteProjectState();
@@ -433,7 +559,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
 
         await vm.SwitchAsync(Row(vm, b));
 
-        Assert.StartsWith("关闭 Codex 测试版", Assert.Single(dialogs.Confirms));
+        Assert.Equal(CodexClientState.DesktopRunning, Assert.Single(dialogs.SwitchPrompts).Client);
         Assert.Equal(1, _desktop.Stops);
         Assert.Equal(1, _desktop.Starts);
         Assert.Equal(0, _desktop.Restarts);
@@ -443,7 +569,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
 
         _desktop.Running = false; // not running: just says it is current
         await vm.SwitchAsync(Row(vm, b));
-        Assert.Single(dialogs.Confirms);
+        Assert.Single(dialogs.SwitchPrompts);
         Assert.Contains("已经是 Codex 的当前账号", vm.StatusText);
         Assert.Equal(1, _desktop.Starts);
     }
@@ -453,7 +579,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     [InlineData(true, true)]
     [InlineData(false, false)]
     [InlineData(true, false)]
-    public async Task ClickingTheCurrentCodexRowStartsAnInstalledDesktopAppWithoutAsking(bool api, bool installed)
+    public async Task CurrentCodexRowOffersLaunchOnlyForAnInstalledDesktop(bool api, bool installed)
     {
         var (services, vm, dialogs) = NewVm();
         await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
@@ -461,7 +587,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var b = await AddSwitchRowAsync(services, api);
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
         await services.SwitchAsync(b);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var row = Row(vm, b);
         Assert.True(row.IsCurrent);
         var authBefore = File.ReadAllBytes(CodexAuth);
@@ -474,6 +600,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         await vm.SwitchAsync(row);
 
         Assert.Empty(dialogs.Confirms);
+        Assert.Equal(installed ? 1 : 0, dialogs.SwitchPrompts.Count);
         Assert.Equal(installed ? 1 : 0, _desktop.Starts);
         Assert.Equal(0, _desktop.Stops);
         Assert.Equal(0, _desktop.Restarts);
@@ -489,14 +616,14 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     [InlineData(true, true)]
     [InlineData(false, false)]
     [InlineData(true, false)]
-    public async Task SwitchingAnotherCodexRowStartsAnInstalledDesktopAppWithoutAsking(bool api, bool installed)
+    public async Task AnotherCodexRowOffersLaunchOnlyForAnInstalledDesktop(bool api, bool installed)
     {
         var (services, vm, dialogs) = NewVm();
         await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         var b = await AddSwitchRowAsync(services, api);
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         Assert.False(Row(vm, b).IsCurrent);
         var stateBefore = WriteProjectState();
         TrackCodexOrder(services);
@@ -506,6 +633,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         await vm.SwitchAsync(Row(vm, b));
 
         Assert.Empty(dialogs.Confirms);
+        Assert.Equal(installed ? 1 : 0, dialogs.SwitchPrompts.Count);
         Assert.Equal(installed ? 1 : 0, _desktop.Starts);
         Assert.Equal(0, _desktop.Stops);
         Assert.Equal(0, _desktop.Restarts);
@@ -529,11 +657,12 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var b = await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
 
         await vm.SwitchAsync(Row(vm, b));
 
         Assert.Empty(dialogs.Confirms);
+        Assert.Empty(dialogs.SwitchPrompts);
         Assert.Equal(0, _desktop.Restarts);
         Assert.Equal(0, _desktop.Starts);
     }
@@ -546,7 +675,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var b = await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         _openCode.Available = true;
         vm.SelectSwitchTargetForTest(SwitchTarget.OpenCode);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
 
         await vm.SwitchAsync(Row(vm, b));
 
@@ -563,7 +692,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
         var b = await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         vm.SelectSwitchTargetForTest(SwitchTarget.OpenCode);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         Assert.Contains("OpenCode", vm.ProviderWarning); // the list already says why there is no current account
         var dshBefore = File.ReadAllBytes(DshCredentials);
 
@@ -577,46 +706,49 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task TheAutomaticSwitchNeverTakesAnAccountAnotherProgramUses()
+    public async Task OneCodexPromptIncludesTheSharedTokenWarningAndCancelLeavesTheLoginUntouched()
     {
         var (services, vm, dialogs) = NewVm();
-        var a = await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true); // dsh uses A
+        var a = await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: false);
+        _openCode.AddLogin("a@example.test", "acct-1", "refresh-a", active: true);
         await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
         WriteCodexLogin("b@example.test", "acct-2", "refresh-b");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var codexBefore = File.ReadAllBytes(CodexAuth);
 
-        var ids = await services.GetIdsUsedByOtherTargetsAsync();
-        Assert.Equal(new[] { a }, ids.ToArray());
+        _desktop.Running = true;
+        dialogs.Choice = CodexSwitchChoice.Cancel;
+        await vm.SwitchAsync(Row(vm, a));
 
-        var switchCore = typeof(MainWindowViewModel).GetMethod("SwitchCoreAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        await (Task)switchCore.Invoke(vm, new object[] { Row(vm, a), false })!;
-
-        Assert.Empty(dialogs.Confirms); // automatic: never asks ...
-        Assert.Equal(codexBefore, File.ReadAllBytes(CodexAuth)); // ... and never switches
-        Assert.Contains("已跳过", vm.StatusText);
+        Assert.Empty(dialogs.Confirms);
+        Assert.Contains("OpenCode", Assert.Single(dialogs.SwitchPrompts).SharedWarning);
+        Assert.Equal(codexBefore, File.ReadAllBytes(CodexAuth));
+        Assert.Empty(_desktop.Order);
+        Assert.Contains("已取消", vm.StatusText);
     }
 
     [AvaloniaTheory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task AnAutomaticCodexSwitchNeverStartsOrRestartsTheDesktopApp(bool current, bool running)
+    [InlineData(CodexSwitchChoice.Cancel)]
+    [InlineData(CodexSwitchChoice.CliOnly)]
+    public async Task FirstUseOfAnApiIsImportedAndSelectedOnlyAfterConsent(CodexSwitchChoice choice)
     {
         var (services, vm, dialogs) = NewVm();
-        await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
-        var b = await AddAsync(services, "b@example.test", "acct-2", "refresh-b", activate: false);
-        WriteCodexLogin(current ? "b@example.test" : "c@example.test", current ? "acct-2" : "acct-3", current ? "refresh-b" : "refresh-c");
-        vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
+        var added = await services.Actions.CreateManagedApiProviderAsync(AccountActions.NewApiProviderId(), "本地 API",
+            "https://first.example.test/v1", ["first-model"], "fake-first-key", useResponses: true);
+        Assert.True(added.Saved && added.Complete);
+        var stored = await AddSwitchRowAsync(services, api: true);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.True(Row(vm, stored).IsApiWritten);
+        Assert.False(Row(vm, stored).IsCurrent);
+        Assert.False(Row(vm, added.CredentialID).IsApiWritten);
         _desktop.Installed = true;
-        _desktop.Running = running;
         var stateBefore = WriteProjectState();
 
-        var switchCore = typeof(MainWindowViewModel).GetMethod("SwitchCoreAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        await (Task)switchCore.Invoke(vm, new object[] { Row(vm, b), false })!;
+        var before = services.CodexApi.ReadText();
+        dialogs.Choice = choice;
+        await vm.WriteApiAsync(Row(vm, added.CredentialID));
 
         Assert.Empty(dialogs.Confirms);
         Assert.Equal(0, _desktop.Starts);
@@ -624,29 +756,44 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         Assert.Equal(0, _desktop.Restarts);
         Assert.Equal(stateBefore, File.ReadAllBytes(CodexState));
         Assert.False(File.Exists(CodexState + ".ai-account-manager.bak"));
-        Assert.True(Row(vm, b).IsCurrent);
-        Assert.Contains("refresh-b", File.ReadAllText(CodexAuth));
+        Assert.True(Assert.Single(dialogs.SwitchPrompts).IsApi);
+        Assert.Contains("refresh-c", File.ReadAllText(CodexAuth));
+        Assert.Equal(choice != CodexSwitchChoice.Cancel, Row(vm, added.CredentialID).IsApiWritten);
+        Assert.True(Row(vm, stored).IsApiWritten);
+        if (choice == CodexSwitchChoice.Cancel)
+        {
+            Assert.Equal(before, services.CodexApi.ReadText());
+            Assert.DoesNotContain(added.ProviderID, services.CodexApi.LegacyProviderIds);
+            Assert.False(Row(vm, added.CredentialID).IsCurrent);
+        }
+        else
+        {
+            Assert.Equal(added.ProviderID, services.CodexApi.CurrentApi());
+            Assert.Contains("first-model", services.CodexApi.ReadText());
+            Assert.True(Row(vm, added.CredentialID).IsCurrent);
+        }
     }
 
     [AvaloniaTheory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AManagedDaemonStillOffersToRestartAfterWritingAndIsNeverStopped(bool restart)
+    public async Task AManagedDaemonIsOnlyRestartedAfterConsentAndWriting(bool restart)
     {
-        var (services, vm, dialogs) = NewVm(confirm: restart);
+        var (services, vm, dialogs) = NewVm();
+        dialogs.Choice = restart ? CodexSwitchChoice.Desktop : CodexSwitchChoice.CliOnly;
         await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
         var b = await AddSwitchRowAsync(services, api: false);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var stateBefore = WriteProjectState();
         TrackCodexOrder(services);
         _desktop.DaemonRunning = true;
-        dialogs.OnConfirm = () => Assert.Contains("refresh-b", File.ReadAllText(CodexAuth));
+        dialogs.OnChoose = () => Assert.Contains("refresh-c", File.ReadAllText(CodexAuth));
 
         await vm.SwitchAsync(Row(vm, b));
 
-        Assert.StartsWith("重启 Codex 测试版", Assert.Single(dialogs.Confirms));
+        Assert.Equal(CodexClientState.ServiceOnly, Assert.Single(dialogs.SwitchPrompts).Client);
         Assert.Equal(0, _desktop.Stops);
         Assert.Equal(0, _desktop.Starts);
         Assert.Equal(restart ? 1 : 0, _desktop.Restarts);
@@ -663,7 +810,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var b = await AddSwitchRowAsync(services, api: false);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         WriteProjectState();
         TrackCodexOrder(services);
         _desktop.Running = true;
@@ -678,7 +825,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
 
         await vm.SwitchAsync(Row(vm, b));
 
-        Assert.StartsWith("关闭 Codex 测试版", Assert.Single(dialogs.Confirms));
+        Assert.Equal(CodexClientState.DesktopRunning, Assert.Single(dialogs.SwitchPrompts).Client);
         Assert.Equal(new[] { "Stop", "Write", "Share", "Restart" }, _desktop.Order);
         Assert.Empty(dialogs.Warnings);
     }
@@ -693,7 +840,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var b = await AddSwitchRowAsync(services, api: false);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var authBefore = File.ReadAllBytes(CodexAuth);
         var stateBefore = WriteProjectState();
         TrackCodexOrder(services);
@@ -703,7 +850,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
 
         await vm.SwitchAsync(Row(vm, b));
 
-        Assert.Single(dialogs.Confirms);
+        Assert.Single(dialogs.SwitchPrompts);
         Assert.Contains("已取消切换", Assert.Single(dialogs.Warnings));
         Assert.Equal(new[] { "Stop" }, _desktop.Order);
         Assert.Equal(authBefore, File.ReadAllBytes(CodexAuth));
@@ -719,7 +866,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         var b = await AddSwitchRowAsync(services, api: false);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         var stateBefore = WriteProjectState();
         Directory.CreateDirectory(CodexState + ".ai-account-manager.bak");
         TrackCodexOrder(services);
@@ -784,7 +931,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
             services.CodexApi.Use(provider);
         }
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         services.Settings.SharedCodexApis.Add("api-legacy");
         WriteThreads();
         _desktop.Installed = true;
@@ -804,14 +951,15 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task DecliningTheDesktopStopSkipsThreadEditsOnlyOnWindows()
+    public async Task CliOnlyLeavesDesktopThreadProvidersUnchangedOnAllPlatforms()
     {
-        var (services, vm, dialogs) = NewVm(confirm: false);
+        var (services, vm, dialogs) = NewVm();
+        dialogs.Choice = CodexSwitchChoice.CliOnly;
         await AddAsync(services, "a@example.test", "acct-1", "refresh-a", activate: true);
         WriteCodexLogin("c@example.test", "acct-3", "refresh-c");
         var apiId = await AddSwitchRowAsync(services, api: true);
         vm.SelectSwitchTargetForTest(SwitchTarget.Codex);
-        await vm.ReadDshCommand.ExecuteAsync(null);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
         services.Settings.SharedCodexApis.Add("api-legacy");
         WriteThreads();
         _desktop.Running = true;
@@ -819,14 +967,27 @@ public sealed class SwitchTargetViewModelTests : IDisposable
 
         await vm.SwitchAsync(Row(vm, apiId));
 
-        Assert.Single(dialogs.Confirms);
+        Assert.Single(dialogs.SwitchPrompts);
         Assert.Equal(0, _desktop.Stops);
         Assert.Equal(0, _desktop.Starts);
-        Assert.Equal(OperatingSystem.IsWindows()
-            ? new[] { "openai", CodexApiConfig.ProviderId, "api-legacy", "foreign" }
-            : new[] { CodexApiConfig.ProviderId, CodexApiConfig.ProviderId, CodexApiConfig.ProviderId, "foreign" }, ThreadProviders());
-        var log = File.ReadAllText(services.Log.RunLogPath);
-        Assert.Equal(!OperatingSystem.IsWindows(), log.Contains("条 Codex 对话在当前账号/API 下可见", StringComparison.Ordinal));
+        Assert.Equal(new[] { "openai", CodexApiConfig.ProviderId, "api-legacy", "foreign" }, ThreadProviders());
+        Assert.False(File.Exists(Path.Combine(CodexHome, "state_5.sqlite.ai-account-manager.bak")));
+    }
+
+    [AvaloniaFact]
+    public async Task AutoRefreshDoesNotQueryTheCurrentApiAsACodexLogin()
+    {
+        var (services, vm, _) = NewVm();
+        Directory.CreateDirectory(CodexHome);
+        var id = await AddSwitchRowAsync(services, api: true);
+        await services.SwitchAsync(id);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.True(Row(vm, id).IsCurrent);
+
+        var tick = typeof(MainWindowViewModel).GetMethod("AutoRefreshTickAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (Task)tick.Invoke(vm, null)!;
+
+        Assert.Contains("没有可刷新的 Codex 账号", vm.StatusText);
     }
 
     [AvaloniaTheory]
@@ -840,10 +1001,10 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         value["access"] = Jwt("a@example.test", "acct-1", plan: "self_serve_business_prolite", iat: observed.AddSeconds(newerToken ? 1 : -1).ToUnixTimeSeconds());
         var row = new AccountRowViewModel(new AccountRow
         {
-            Kind = AccountKind.Codex, AccountId = "acct-1", Plan = "self_serve_business_prolite", Value = value,
+            Kind = AccountKind.Codex, AccountId = "acct-1", Workspace = "研究组", Plan = "self_serve_business_prolite", Value = value,
         }, vm);
-        var background = row.PlanBackground;
-        var foreground = row.PlanForeground;
+        AccountRowViewModel.AssignTeamColors([row]);
+        var tone = row.PlanTone;
         var changed = new List<string>();
         row.PropertyChanged += (_, e) => changed.Add(e.PropertyName!);
         var result = new AccountQuotaResult
@@ -855,15 +1016,201 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         apply.Invoke(vm, new object[] { row, result, newerToken });
 
         Assert.Equal(newerToken ? "self_serve_business_prolite" : "team", row.Row.Plan);
-        Assert.Equal(newerToken ? "team 高级" : "team", row.PlanText);
-        if (row.PlanText != row.Row.Plan) { Assert.Contains(row.Row.Plan, row.PlanTooltip); } // the raw type shows only when the label differs
+        Assert.Equal(newerToken ? "TeamPro α" : "Team α", row.PlanText);
+        Assert.Equal($"ChatGPT Business（原 Team）{(newerToken ? "高级" : "标准")}席位 · 团队 α：研究组", row.PlanTooltip);
         if (!newerToken)
         {
             Assert.Contains(nameof(AccountRowViewModel.PlanText), changed);
             Assert.Contains(nameof(AccountRowViewModel.PlanTooltip), changed);
         }
-        Assert.Same(background, row.PlanBackground);
-        Assert.Same(foreground, row.PlanForeground);
+        Assert.Equal(tone, row.PlanTone);
+    }
+
+    [AvaloniaFact]
+    public void WorkspaceColorUsesTheStableIdentityNotItsLabelOrSeat()
+    {
+        var (_, vm, _) = NewVm();
+        AccountRowViewModel Seat(string id, string label, string plan) => new(new AccountRow
+            { Kind = AccountKind.Codex, AccountId = id, Workspace = label, Plan = plan }, vm);
+        var seats = Enumerable.Range(0, 5).Select(i => Seat($"team-{i}", "研究组", "team")).ToList();
+        var upgraded = Seat("team-0", "改名", "self_serve_business_pro");
+        seats.Add(upgraded);
+        AccountRowViewModel.AssignTeamColors(seats);
+        var colors = seats.Select(row => row.PlanTone).ToArray();
+        Assert.Equal(5, colors.Distinct().Count());
+        Assert.Equal(colors[0], upgraded.PlanTone);
+        AccountRowViewModel.AssignTeamColors(seats.AsEnumerable().Reverse());
+        Assert.Equal(colors, seats.Select(row => row.PlanTone));
+        Assert.Equal(Seat("a", "甲", "plus").PlanTone, Seat("b", "乙", "pro").PlanTone);
+    }
+
+    [Theory]
+    [InlineData(SwitchTarget.Codex, "Codex 已找到")]
+    [InlineData(SwitchTarget.OpenCode, "OpenCode 已找到")]
+    [InlineData(SwitchTarget.Pi, "Pi 已找到")]
+    [InlineData(SwitchTarget.Omp, "OMP 已连接 · 池中 3 个号、2 个 API")]
+    [InlineData(SwitchTarget.Hermes, "Hermes 已找到 · 池中 3 个号、2 个 API")]
+    public void StatusDistinguishesSwitchAndPoolTargets(SwitchTarget target, string expected)
+    {
+        Assert.Equal(expected, MainWindowViewModel.FormatTargetStatus(target, true, 3, 2));
+        Assert.Equal(target.Display() + " 未连接", MainWindowViewModel.FormatTargetStatus(target, false, 3, 2));
+    }
+
+    [AvaloniaFact]
+    public async Task RefreshUsesTheSelectionOrAllSubscriptionsButNeverQueriesApiRows()
+    {
+        var (_, vm, _) = NewVm();
+        AccountRowViewModel AddRow(string key, AccountKind kind)
+        {
+            // No matching stored credentials: a local MissingToken result, never an HTTP request.
+            var row = new AccountRowViewModel(new AccountRow { Key = key, Kind = kind, CredentialId = key }, vm);
+            vm.Accounts.Add(row);
+            return row;
+        }
+        var a = AddRow("a", AccountKind.Codex);
+        var b = AddRow("b", AccountKind.Codex);
+        var api = AddRow("api", AccountKind.Api);
+        api.IsQuotaSelected = true;
+        await vm.QuerySelectedCommand.ExecuteAsync(null);
+        Assert.Equal("未查询", a.Quota5h.Text);
+        Assert.Equal("未查询", b.Quota5h.Text);
+        a.IsQuotaSelected = true;
+        await vm.QuerySelectedCommand.ExecuteAsync(null);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal("缺少令牌", a.StateText);
+        Assert.Equal("未查询", b.Quota5h.Text);
+        vm.SelectAllVisibleChecked = false;
+        await vm.QuerySelectedCommand.ExecuteAsync(null);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal("缺少令牌", b.StateText);
+        Assert.Equal("未查询", api.Quota5h.Text);
+    }
+
+    [Fact]
+    public void QuotaResetLineAndTooltipUseBeijingTimeAcrossMidnight()
+    {
+        var reset = new DateTimeOffset(2090, 12, 5, 16, 49, 0, TimeSpan.Zero);
+        var cell = QuotaCellViewModel.FromResult(new AccountQuotaResult
+        {
+            CheckedAt = reset.AddHours(-2),
+            Usage = new QuotaUsage { PrimaryPercent = 82, PrimaryReset = reset },
+        }, primary: true);
+        Assert.Equal("18%", cell.Text);
+        Assert.EndsWith(" · 12-06 00:49", cell.ResetText);
+        Assert.Contains("北京时间", cell.Tooltip);
+        Assert.Contains("2090-12-06 00:49", cell.Tooltip);
+    }
+
+    [AvaloniaFact]
+    public async Task RowExportIgnoresOtherCheckedRowsWithoutClearingThem()
+    {
+        var (services, vm, dialogs) = NewVm();
+        var first = await AddAsync(services, "a@example.test", "acct-a", "refresh-a", false);
+        var second = await AddAsync(services, "b@example.test", "acct-b", "refresh-b", false);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Row(vm, first).IsQuotaSelected = true;
+        dialogs.SaveDirectory = _root;
+        await Row(vm, second).ExportRowCommand.ExecuteAsync(null);
+        var saved = Assert.Single(Directory.GetFiles(_root, "aimg_*.json"));
+        var exported = Assert.Single(JsonNode.Parse(File.ReadAllText(saved))!.AsArray());
+        Assert.Equal("b@example.test", (string?)exported!["email"]);
+        Assert.True(Row(vm, first).IsQuotaSelected);
+        Assert.False(Row(vm, second).IsQuotaSelected);
+        Assert.Equal("⟳ 刷新 1 个", vm.RefreshButtonText);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(SwitchTarget.OpenCode)]
+    [InlineData(SwitchTarget.Pi)]
+    public async Task RowWriteCopiesOnlyThatApiAndReflectsTheActualProviderList(SwitchTarget target)
+    {
+        var (services, vm, _) = NewVm();
+        Directory.CreateDirectory(services.Pi.AgentDir);
+        _openCode.Available = true;
+        vm.SelectSwitchTargetForTest(target);
+        var added = await services.Actions.CreateManagedApiProviderAsync(AccountActions.NewApiProviderId(), "测试 API",
+            "https://api.example.test/v1", ["test-model"], "test-key", useResponses: false);
+        var other = await services.Actions.CreateManagedApiProviderAsync(AccountActions.NewApiProviderId(), "其他 API",
+            "https://other.example.test/v1", ["other-model"], "other-key", useResponses: false);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.False(Row(vm, added.CredentialID).IsApiWritten);
+        Assert.Equal($"写入 {target.Display()}", Row(vm, added.CredentialID).WriteApiTip);
+        Row(vm, other.CredentialID).IsQuotaSelected = true;
+        await Row(vm, added.CredentialID).WriteApiCommand.ExecuteAsync(null);
+        var modelsPath = Path.Combine(services.Pi.AgentDir, "models.json");
+        var models = target == SwitchTarget.Pi
+            ? JsonNode.Parse(File.ReadAllText(modelsPath))!["providers"]! : _openCode.Config["providers"]!;
+        if (target == SwitchTarget.Pi) Assert.Equal("test-model", (string?)models[added.ProviderID]!["models"]![0]!["id"]);
+        else Assert.NotNull(models[added.ProviderID]!["models"]!["test-model"]);
+        Assert.Null(models[other.ProviderID]);
+        Assert.False(File.Exists(CodexAuth));
+        Assert.True(Row(vm, added.CredentialID).IsApiWritten);
+        Assert.Equal($"已写入 {target.Display()}，点击重新同步", Row(vm, added.CredentialID).WriteApiTip);
+        Assert.False(Row(vm, other.CredentialID).IsApiWritten);
+        // A key remains in auth storage; it alone must not keep the write button lit.
+        if (target == SwitchTarget.Pi) File.Delete(modelsPath);
+        else _openCode.Config.Remove("providers");
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.False(Row(vm, added.CredentialID).IsApiWritten);
+    }
+
+    [AvaloniaFact]
+    public async Task HermesRowWritesOnlyTheSelectedProviderShowsItAndRemovesItOnLocalDelete()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var bin = Directory.CreateDirectory(Path.Combine(_root, "bin"));
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes }, FakeHermesCli.Create(bin.FullName));
+        var authPath = InitializeHermes(service);
+        var home = Path.GetDirectoryName(authPath)!;
+        var config = Path.Combine(home, "config.yaml");
+        File.WriteAllText(config, "{}");
+        var vm = new MainWindowViewModel(service, new ScriptedDialogs { Confirm = true }, false, new SettingsStore(_settingsPath));
+        var added = await service.CreateApiProviderAsync(AccountActions.NewApiProviderId(), "测试 API", "https://fake.example.test/v1",
+            ["test-model"], "fake-row-key", useResponses: false, fast: false);
+        await service.CreateApiProviderAsync(AccountActions.NewApiProviderId(), "其他 API", "https://other.example.test/v1",
+            ["other-model"], "fake-other-key", useResponses: true, fast: false);
+        var login = await AddAsync(service, "staged@example.test", "staged", "fake-staged-refresh", activate: false);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Row(vm, login).JoinPoolCommand.Execute(null);
+        Assert.Equal(1, vm.PendingPoolCount);
+
+        var window = new MainWindow { DataContext = vm, Width = 860, Height = 480 };
+        window.Show();
+        try
+        {
+            Button WriteButton()
+            {
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                return Assert.Single(window.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible &&
+                    Equals(button.Content, "写入") && ReferenceEquals(button.DataContext, Row(vm, added.CredentialID)));
+            }
+
+            Assert.False(Row(vm, added.CredentialID).IsApiWritten);
+            var button = WriteButton();
+            Assert.True(button.IsEffectivelyEnabled);
+            await Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(button.Command).ExecuteAsync(null);
+
+            var provider = HermesApiSync.ProviderName(added.ProviderID);
+            var entry = Assert.Single(JsonNode.Parse(File.ReadAllText(config))!["providers"]!.AsObject());
+            Assert.Equal(provider, entry.Key);
+            Assert.Equal("test-model", (string?)entry.Value!["default_model"]);
+            Assert.Equal(added.ProviderID, Assert.Single(new SettingsStore(_settingsPath).Load().SharedHermesApis[home]));
+            Assert.Equal($"已写入 Hermes：测试 API（在 Hermes 中用 /model custom:{provider}:test-model 选择）", vm.StatusText);
+            Assert.True(Row(vm, added.CredentialID).IsApiWritten);
+            Assert.True(WriteButton().IsEffectivelyEnabled);
+            Assert.Equal("Hermes 已找到 · 池中 1 个号、1 个 API", vm.TargetStatusText);
+            Assert.Equal(1, vm.PendingPoolCount);
+            Assert.False(File.Exists(authPath));
+
+            await Row(vm, added.CredentialID).DeleteCommand.ExecuteAsync(null);
+            Assert.Null(JsonNode.Parse(File.ReadAllText(config))!["providers"]?[provider]);
+            Assert.Empty(new SettingsStore(_settingsPath).Load().SharedHermesApis);
+            Assert.DoesNotContain("fake-row-key", File.ReadAllText(Path.Combine(home, ".env")));
+            Assert.Equal(0, vm.PoolApiCount);
+            Assert.False(File.Exists(CodexAuth));
+        }
+        finally { window.Close(); }
     }
 
     private sealed class FakeCodexDesktop : ICodexDesktopApp
@@ -916,16 +1263,31 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         public List<string> Warnings { get; } = new();
         public List<string> Infos { get; } = new();
         public Task<bool> ConfirmAsync(string title, string message, bool dangerous = false) { Confirms.Add(title + "\n" + message); OnConfirm?.Invoke(); return Task.FromResult(Confirm); }
+        public CodexSwitchChoice Choice { get; set; } = CodexSwitchChoice.Desktop;
+        public Action? OnChoose { get; set; }
+        public List<CodexSwitchInput> SwitchPrompts { get; } = new();
+        public Task<CodexSwitchChoice> ChooseCodexSwitchAsync(CodexSwitchInput input)
+        {
+            SwitchPrompts.Add(input);
+            OnChoose?.Invoke();
+            return Task.FromResult(Choice);
+        }
         public Task ShowInfoAsync(string title, string message) { Infos.Add(title + "\n" + message); return Task.CompletedTask; }
         public Task ShowWarningAsync(string title, string message) { Warnings.Add(message); return Task.CompletedTask; }
-        public Task<string?> PickOpenFileAsync(string title, string suggestedName) => Task.FromResult<string?>(null);
-        public Task<string?> PickSaveFileAsync(string title, string suggestedName) => Task.FromResult<string?>(null);
+        public string? OpenFile { get; set; }
+        public string? SaveDirectory { get; set; }
+        public Task<string?> PickOpenFileAsync(string title, string suggestedName) => Task.FromResult(OpenFile);
+        public Task<string?> PickSaveFileAsync(string title, string suggestedName) =>
+            Task.FromResult(SaveDirectory is null ? null : Path.Combine(SaveDirectory, suggestedName));
         public Task<ApiConfigResult?> ShowApiConfigAsync(ApiConfigInput input) => Task.FromResult<ApiConfigResult?>(null);
-        public Task<AccountAddResult?> ShowAddAccountAsync(AppServices services) => Task.FromResult<AccountAddResult?>(null);
+        public Task<AccountAddResult?> ShowAddAccountAsync(AppServices services, bool api) => Task.FromResult<AccountAddResult?>(null);
         public Task<bool> ShowResetCreditsAsync(ResetCreditsInput input) => Task.FromResult(false);
-        public Task<SettingsResult?> ShowSettingsAsync(SettingsInput input) => Task.FromResult<SettingsResult?>(null);
-        public Task<ReferenceGuardResult?> ShowReferenceGuardAsync(ReferenceGuardInput input) => Task.FromResult<ReferenceGuardResult?>(null);
-        public Task<IReadOnlyList<RepairChoice>?> ShowReferenceRepairAsync(ReferenceRepairInput input) => Task.FromResult<IReadOnlyList<RepairChoice>?>(null);
+        public SettingsInput? LastSettingsInput { get; private set; }
+        public Task<SettingsResult?> ShowSettingsAsync(SettingsInput input)
+        {
+            LastSettingsInput = input;
+            return Task.FromResult<SettingsResult?>(null);
+        }
     }
 
     /// <summary>An in-memory OpenCode; unavailable (like a missing CLI) until a test says otherwise.</summary>
@@ -933,6 +1295,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
     {
         public bool Available { get; set; }
         public List<JsonObject> Credentials { get; } = new();
+        public JsonObject Config { get; private set; } = new();
 
         private void Check()
         {
@@ -940,10 +1303,17 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         }
 
         public Task<OpenCodeConfigDocument> ReadAsync(CancellationToken cancellationToken = default)
-            => throw new OpenCodeException("找不到 OpenCode 配置（测试环境）。");
+        {
+            Check();
+            return Task.FromResult(new OpenCodeConfigDocument { Path = "test-opencode.json", Config = Config });
+        }
 
         public Task WriteAsync(OpenCodeConfigDocument document, CancellationToken cancellationToken = default)
-            => throw new InvalidOperationException("The test must not write an OpenCode config.");
+        {
+            Check();
+            Config = document.Config;
+            return Task.CompletedTask;
+        }
 
         public void AddLogin(string email, string accountId, string refresh, bool active)
         {

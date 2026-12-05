@@ -10,9 +10,12 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <RootNamespace>AccountManager.App</RootNamespace>
     <AssemblyName>DshAccountManager</AssemblyName>
+    <AssemblyTitle>AI Account Manager</AssemblyTitle>
+    <Product>AI Account Manager</Product>
+    <Company>AI Account Manager</Company>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>0.2.10</Version>
+    <Version>0.3.1</Version>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
@@ -26,6 +29,7 @@
   <ItemGroup>
     <AssemblyMetadata Include="BuildTimestampUtc" Value="$([System.DateTime]::UtcNow.ToString('O'))" />
     <AvaloniaResource Include="Assets\app.ico" />
+    <AvaloniaResource Include="Assets/targets/*.png" />
   </ItemGroup>
 
   <ItemGroup>

@@ -31,7 +31,7 @@ Core/Dsh
 
 ## 2. 凭据 JSON 形态（上层看到的）
 
-`GetCredentialsAsync` 返回统一的凭据 JSON 形态（与 Cockpit 账号一一对应），所以 `AccountMapper`、导入导出、额度选择、自动切号无需理解 dsh：
+`GetCredentialsAsync` 返回统一的凭据 JSON 形态（与 Cockpit 账号一一对应），所以 `AccountMapper`、导入导出和额度选择无需理解 dsh：
 
 * Codex：`{ id, integrationID:"openai", label, active, value:{ type:"oauth", methodID:"chatgpt-browser", access, refresh, expires, metadata:{ accountID, cockpitEmail, id_token, planType, subscriptionActiveUntil, created_at, last_used } } }`
 * API：`{ id:"key_<供应商ID>", integrationID:<供应商ID>, label, active:true, value:{ type:"key", key, metadata:{ cockpitID? } } }`，只对“有 `apiKeyEnv` 且 refs 里有值”的受管供应商出现。
@@ -118,7 +118,7 @@ dsh 的设置里有些地方按 `provider` + `model` 点名某个 LLM 路由（�
 
 ## 10. Codex 模型清单（跟着账号走）
 
-* 接口：`CodexModelCatalogClient`——一次只读 `GET https://chatgpt.com/backend-api/codex/models?client_version=0.159.0`，头 `authorization: Bearer <access>`、`chatgpt-account-id`、`accept: application/json`、`originator: pi`（dsh 自己的 Codex 请求用的值）、`user-agent: dsh-account-manager/<版本>`；和额度查询同样的 `HttpClient`（环境代理照常生效），不跟随重定向，15 秒超时，响应上限 1 MB，失败只给固定的安全文字（不含令牌或响应体，日志里也没有令牌）。解析宽松：每个模型取 `slug`、`display_name`、`visibility`、`priority`、`context_window`、`input_modalities`、`supported_reasoning_levels[].effort`、`service_tiers[].id` / `additional_speed_tiers`（含 `priority` 或 `fast` 即支持 Fast）；没有最大输出字段。
+* 接口：`CodexModelCatalogClient`——一次只读 `GET https://chatgpt.com/backend-api/codex/models?client_version=0.159.0`，头 `authorization: Bearer <access>`、`chatgpt-account-id`、`accept: application/json`、`originator: pi`（dsh 自己的 Codex 请求用的值）、`user-agent: ai-account-manager`；和额度查询同样的 `HttpClient`（环境代理照常生效），不跟随重定向，15 秒超时，响应上限 1 MB，失败只给固定的安全文字（不含令牌或响应体，日志里也没有令牌）。解析宽松：每个模型取 `slug`、`display_name`、`visibility`、`priority`、`context_window`、`input_modalities`、`supported_reasoning_levels[].effort`、`service_tiers[].id` / `additional_speed_tiers`（含 `priority` 或 `fast` 即支持 Fast）；没有最大输出字段。
 * 令牌：只用已有的访问令牌，**从不刷新**（刷新会轮换 refresh token，同一账号在别处会失效）。优先 dsh 当前账号，有效期至少还剩 10 分钟；否则账号库里别的账号、未过期（至少 1 分钟）的；都没有就跳过并说明。
 * 选择（`CodexModelPolicy`，你 2026-10-26 定的规则）：`visibility == "list"`、输入含 `text`，排除精确 `gpt-6-sol` 和前缀 `gpt-5`，按 `priority` 升序（稳定）。显示名规范化：`GPT-6-Astra` → `GPT-6 Astra`。
 * 写路由（`CodexFastService.Sync`，J2 的 `ProfilePatchDocument` 路由操作）：缺的基础模型追加到 `openai-codex.models`。dsh 自带的 pi-ai 目录（`CodexCatalog`；读不到时用内置的 rc.2 目录 id 表）认识的 id 只写 `- id:`，让 dsh 用目录里完整的信息（包括不能在配置里设置的 compat 开关）；不认识的写明确的 `name`、`contextWindow`、`maxTokens`（128000，来源见 `CodexBuiltInModels` 注释）、`input`、`reasoningEfforts`——档位只取 dsh 接受的（`off minimal low medium high xhigh max`），值与名字相同，`ultra` 等不认识的丢掉。Fast 孪生沿用 J2：只在组件装好并列出时写，元数据按“用户的基础条目 → dsh 目录 → OpenAI 条目 → 内置表”逐字段取。
@@ -144,6 +144,6 @@ dsh 的设置里有些地方按 `provider` + `model` 点名某个 LLM 路由（�
   * OpenCode：`OpenCodeAccountStore.ActivateAsync`：列出 `openai` 的 ChatGPT OAuth 凭据，按“refresh 相同 → 同账号 ID 且 e-mail 相同（双方都有 e-mail 而不同则视为同工作区的另一个用户）→ 无 e-mail 时最新的”找同一账号；找到则（账号库令牌更新时先 `create` 新凭据再 `delete` 旧的）`activate`，没有则 `create`（`activate: true`、自选 ID，响应丢失时按 ID 回读核对、不重试）；最后回读，必须恰好一个 active 且是它。找不到命令行 → `OpenCodeException`（中文提示），此时尚未做任何改动。
 * **写前吸收**（`SwitchTargets.AbsorbAsync`）：dsh 授权、Codex `auth.json`（不认识的登录会收进账号库）、OpenCode 凭据（只吸收账号库已有账号的较新令牌，不收养陌生账号）里同一账号令牌更新（访问令牌到期更晚）的写回账号库。匹配用 `VaultCredentialMapper.FindActiveVerified`（在 `FindActive` 的基础上，只靠账号 ID 命中而双方 e-mail 都已知且不同时判为不同账号，因为团队工作区的账号 ID 是共用的）。目标是 OpenCode 时先读 OpenCode（读不到就在任何改动之前失败）；其它目标下 OpenCode 不可用只是静默跳过。
 * **当前标记**：`AccountRow.Active` 仍是 dsh 的授权；`AccountRow.TargetCurrent` 是所选目标的当前账号（`AccountSnapshotService` 用 `SwitchTargets.GetCurrentAsync` 填，读不到时 `AccountSnapshot.TargetNote` 写原因，界面并入供应商警告）。旧的“CLI”标记与 `cliActive/cliPending` 已移除。只读 OpenCode 的开销（一次命令行调用）仅在目标是 OpenCode 或需要跨目标检查时发生。
-* **跨目标保护**：`GetUsedByOthersAsync` / `GetOtherUsersAsync` 给出“目标之外还有哪些程序正在用这个账号”。手动切号时界面弹确认；自动切号用同一份结果把这些账号排除在候选之外（读不到其它目标的状态时不切）。
+* **跨目标保护**：`GetUsedByOthersAsync` / `GetOtherUsersAsync` 给出“目标之外还有哪些程序正在用这个账号”。手动切号时界面提示共用登录的风险。
 * **保存账号（导入 / 添加）不替你切号**：`DshBackend.CreateCredentialAsync(activate)`：目标为 dsh 时与以前一致（首个账号自动成为当前）；目标为 Codex / OpenCode 时，只在这次保存替换的是 dsh 当前的同一账号时让 dsh 继续指向它，并通过 `TargetRefresher` 在目标程序正登录着同一账号（账号 ID 与 e-mail 相同）时用新令牌更新它；首个账号不会自动设为任何程序的当前账号（`IAccountBackend.FirstAccountBecomesCurrent`）。
 * **边界**：这一版 API 供应商仍只有 dsh 的一套（工具栏在目标不是 dsh 时提示）；OpenCode 管理器自己的数据没有迁移。OpenCode 的所有输出都当作不可信数据：错误信息只带退出码与分类，不回显原始响应，写入体里的令牌先登记到 `SecretRegistry`。

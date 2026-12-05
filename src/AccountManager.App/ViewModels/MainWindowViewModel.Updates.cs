@@ -22,8 +22,6 @@ public sealed partial class MainWindowViewModel
     /// <summary>The .deb installation updates through the package manager; the portable builds replace themselves.</summary>
     private static bool AutoUpdateSupported => DebInstallUpdater.IsSupported || SelfUpdater.IsSupported;
 
-    public string CurrentVersionText => "v" + AppUpdateInfo.DisplayVersion;
-
     [ObservableProperty] private bool _isCheckingUpdate;
     [ObservableProperty] private bool _hasUpdate;
     [ObservableProperty] private bool _isUpdating;
@@ -36,7 +34,7 @@ public sealed partial class MainWindowViewModel
 
     /// <summary>
     /// Every start: look for a newer release quietly (no dialog when there is none or the check fails) and, when there is one, ask
-    /// the same question the "检查更新" button asks. Declining leaves the toolbar's new-version hint in place.
+    /// the same question the “检查更新” button in Settings asks. Declining leaves the new-version hint in place.
     /// </summary>
     internal async Task RemindUpdateAsync()
     {
@@ -108,6 +106,7 @@ public sealed partial class MainWindowViewModel
             if (!await _dialogs.ConfirmAsync("升级到 v" + release.Version.ToString(3),
                     "当前版本 v" + AppUpdateInfo.DisplayVersion + "\n\n" + notes
                     + "\n\n确认后自动下载，校验完成后重启本工具。账号和设置会保留。")) { return; }
+            if (!await ConfirmDiscardPoolAsync(ownsBusyState: true)) { return; }
 
             IsUpdating = true;
             CanCancelUpdate = true;
@@ -115,7 +114,7 @@ public sealed partial class MainWindowViewModel
             UpdateStatusText = "准备下载…";
             using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(15));
             _updateCancellation = cancellation;
-            downloadDirectory = Path.Combine(Path.GetTempPath(), "DshAccountManager-update-" + Guid.NewGuid().ToString("N"));
+            downloadDirectory = Path.Combine(Path.GetTempPath(), "aimg-update-" + Guid.NewGuid().ToString("N"));
             if (Directory.Exists(downloadDirectory) || File.Exists(downloadDirectory))
             {
                 throw new IOException("The private update staging path already exists.");

@@ -2,8 +2,8 @@
 Type=Application
 Name=AI Account Manager
 Name[zh_CN]=AI 账号管理
-Comment=Manage dsh, Codex and OpenCode accounts
-Comment[zh_CN]=管理 dsh、Codex、OpenCode 的账号
+Comment=Manage Codex, OpenCode, Pi, Oh My Pi and Hermes accounts
+Comment[zh_CN]=管理 Codex、OpenCode、Pi、OMP 和 Hermes 的账号
 Exec=@DAM_EXEC@
 Icon=dsh-account-manager
 Terminal=false

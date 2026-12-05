@@ -27,7 +27,8 @@ public sealed class SwitchService
     public async Task<SwitchResult> SwitchAsync(string credentialId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(credentialId)) { throw new DshException("请选择要激活的账号。"); }
-        if (Target == SwitchTarget.Omp) throw new DshException("OMP 自动调度账号，无需切号");
+        var target = Target;
+        if (!target.SupportsAccountSwitch()) throw new DshException(target.Display() + " 自行调度多账号，请使用「导入」。");
         var id = credentialId.Trim();
 
         var credentials = await _api.GetCredentialsAsync(cancellationToken).ConfigureAwait(false);
@@ -50,7 +51,6 @@ public sealed class SwitchService
         }
 
         var account = _mapper.ConvertCredential(credential);
-        var target = Target;
         SwitchResult Result(bool changed, string note = "") => new()
         {
             Changed = changed,
@@ -113,7 +113,7 @@ public sealed class SwitchService
     /// <summary>An API is "switched to" only by Codex, which uses one provider at a time; dsh and OpenCode use them all.</summary>
     private async Task<SwitchResult> UseApiAsync(System.Text.Json.Nodes.JsonNode credential, string id, CancellationToken cancellationToken)
     {
-        if (Target != SwitchTarget.Codex) { throw new DshException("dsh、OpenCode 和 pi 可以直接选用所有 API 的模型，无需切换。"); }
+        if (Target != SwitchTarget.Codex) { throw new DshException("只有 Codex 需要在 API 之间切换；其他目标可直接选择模型。"); }
         var label = JsonMerge.GetString(credential, "label") ?? id;
         SwitchResult Result(bool changed, string note = "") => new()
         {

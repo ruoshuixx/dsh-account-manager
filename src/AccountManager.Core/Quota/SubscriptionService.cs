@@ -510,7 +510,7 @@ public class SubscriptionService
 
     public static string ResolveError(int status) => status switch
     {
-        401 => "令牌被拒绝：访问令牌可能已过期，请先在 dsh 中刷新后重试。",
+        401 => "令牌被拒绝：访问令牌可能已过期，请重新授权该账号后重试。",
         403 => "访问被拒绝：可能无权限、网络被拦截，或订阅接口被风控校验拦截。",
         404 => "接口不存在（HTTP 404），订阅刷新可能暂不可用。",
         429 => "请求过于频繁（HTTP 429），请稍后重试。",

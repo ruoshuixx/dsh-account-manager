@@ -137,11 +137,11 @@ public sealed class AccountQuotaSelector
         {
             if (!credentialsAvailable)
             {
-                return TokenResolution.Failed(key, QuotaResultState.Error, "无法读取 dsh 凭据列表，已跳过该账号以免使用过期令牌。", now);
+                return TokenResolution.Failed(key, QuotaResultState.Error, "无法读取本地凭据列表，已跳过该账号以免使用过期令牌。", now);
             }
 
             var idMatches = credentials!.Where(c => c is not null && JsonMerge.GetString(c, "id") == credentialId).ToList();
-            if (idMatches.Count == 0) { return TokenResolution.Failed(key, QuotaResultState.MissingToken, "该账号已不在 dsh 中，请刷新账号列表后重试。", now); }
+            if (idMatches.Count == 0) { return TokenResolution.Failed(key, QuotaResultState.MissingToken, "该账号已不在本地账号库中，请刷新账号列表后重试。", now); }
             if (idMatches.Count != 1) { return TokenResolution.Failed(key, QuotaResultState.Error, "账号 ID 不唯一，请刷新账号列表后重试。", now); }
 
             foreach (var item in idMatches)
@@ -305,7 +305,7 @@ public sealed class AccountQuotaSelector
                 {
                     if (!string.IsNullOrWhiteSpace(row.CredentialId))
                     {
-                        result = Error(RowKey(row), "无法读取 dsh 凭据列表，已跳过该已存账号以免使用过期令牌。", DateTimeOffset.Now);
+                        result = Error(RowKey(row), "无法读取本地凭据列表，已跳过该已存账号以免使用过期令牌。", DateTimeOffset.Now);
                     }
                     else
                     {

@@ -267,7 +267,7 @@ public sealed partial class ProfilePatchDocument
         _ = ValueEntry(item, "model", reference.Model);
         var parentPath = reference.Path.Take(reference.Path.Count - 1).ToList();
         var seq = ResolvePath(parentPath);
-        if (seq.Kind != YKind.Seq || seq.Flow) { throw new DshException("这条引用在行内列表里，本工具不修改；请在 dsh 中处理。"); }
+        if (seq.Kind != YKind.Seq || seq.Flow) { throw new DshException("这条引用在行内列表里，本工具不修改；请手动检查 cordis.patch.yml。"); }
 
         var nl = YamlText.DetectNewline(_text);
         string next;
@@ -276,7 +276,7 @@ public sealed partial class ProfilePatchDocument
             // Keep the key and make the list explicitly empty.
             var parentOfSeq = ResolvePath(parentPath.Take(parentPath.Count - 1).ToList());
             var entry = parentOfSeq.Kind == YKind.Map ? parentOfSeq.Entries.FirstOrDefault(e => e.Key.Value == parentPath[^1]) : null;
-            if (entry is null) { throw new DshException("这条引用的列表没有名字，本工具不修改；请在 dsh 中处理。"); }
+            if (entry is null) { throw new DshException("这条引用的列表没有名字，本工具不修改；请手动检查 cordis.patch.yml。"); }
             var colon = _text.IndexOf(':', entry.Key.End);
             if (colon < 0) { throw new DshException("无法定位引用所在列表。"); }
             var lastEnd = seq.End;
@@ -290,7 +290,7 @@ public sealed partial class ProfilePatchDocument
             if (dash == 0 || _text[dash - 1] != '-') { throw new DshException("无法定位引用所在的列表项。"); }
             dash--;
             var lineStart = YamlText.LineStart(_text, dash);
-            if (_text.AsSpan(lineStart, dash - lineStart).Trim().Length != 0) { throw new DshException("这条引用和别的内容在同一行，本工具不修改；请在 dsh 中处理。"); }
+            if (_text.AsSpan(lineStart, dash - lineStart).Trim().Length != 0) { throw new DshException("这条引用和别的内容在同一行，本工具不修改；请手动检查 cordis.patch.yml。"); }
             var lineEnd = YamlText.LineEnd(_text, item.End);
             if (lineEnd < _text.Length) { lineEnd += _text[lineEnd] == '\r' && lineEnd + 1 < _text.Length && _text[lineEnd + 1] == '\n' ? 2 : 1; }
             next = _text.Remove(lineStart, lineEnd - lineStart);

@@ -704,6 +704,7 @@ public class ApiShareTests
         Assert.Equal(Responses, f.CodexApi.CurrentApi());
         f.CodexApi.Update(t => t.SetTop("model_provider", "openai"));
         Assert.Null(f.CodexApi.CurrentApi());
+        Assert.Equal(Responses, Assert.Single(f.CodexApi.ReadStoredProviderIds()));
         f.CodexApi.Update(t => { t.SetTop("model_provider", CodexApiConfig.ProviderId); return t.SetTable(CodexConfigToml.ProvidersTable, CodexApiConfig.ProviderId, null); });
         Assert.Null(f.CodexApi.CurrentApi());
     }
@@ -727,7 +728,7 @@ public class ApiShareTests
         var chat = (await f.Snapshot.GetSnapshotAsync()).Accounts.Single(r => r.Kind == AccountKind.Api && r.Provider == Chat);
 
         var forDsh = await Assert.ThrowsAsync<DshException>(() => f.Switch.SwitchAsync(chat.CredentialId));
-        Assert.Contains("无需切换", forDsh.Message);
+        Assert.Contains("只有 Codex", forDsh.Message);
 
         f.Target = SwitchTarget.Codex;
         var forCodex = await Assert.ThrowsAsync<DshException>(() => f.Switch.SwitchAsync(chat.CredentialId));

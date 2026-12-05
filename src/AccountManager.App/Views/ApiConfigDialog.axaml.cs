@@ -34,7 +34,7 @@ public partial class ApiConfigDialog : Window
     {
         var dialog = new ApiConfigDialog { _input = input };
         dialog.HeaderText.Text = "配置供应商：" + input.Title;
-        dialog.ProviderText.Text = "供应商 ID：" + input.ProviderId + "（保存时会写入 dsh 的供应商配置）";
+        dialog.ProviderText.Text = "供应商 ID：" + input.ProviderId;
         dialog._loading = true;
         dialog.NameBox.Text = string.IsNullOrWhiteSpace(input.DisplayName) ? input.Title : input.DisplayName;
         dialog.BaseUrlBox.Text = input.BaseUrl == "地址未配置" ? string.Empty : input.BaseUrl;
@@ -47,8 +47,8 @@ public partial class ApiConfigDialog : Window
         dialog.KeyBox.IsEnabled = true;
         dialog.KeyBox.Watermark = input.HasCredential ? "留空保留当前密钥" : "该行没有本地密钥，可在此新建";
         dialog.HintText.Text = input.HasCredential
-            ? "留空密钥将保留现有密钥；填写新密钥会写入 dsh 的凭据文件并替换旧密钥。"
-            : "当前只有供应商配置，没有本地密钥；填写密钥会写入 dsh 的凭据文件。";
+            ? "留空保留现有密钥；填写新密钥会替换本地密钥。"
+            : "当前供应商没有本地密钥；填写后会保存在管理器本地。";
         DialogWindowBounds.Fit(dialog, owner, center: true);
         await dialog.ShowDialog(owner);
         return dialog.Result;

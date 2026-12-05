@@ -14,24 +14,35 @@ public sealed class DialogService : IDialogService
 
     public async Task<bool> ConfirmAsync(string title, string message, bool dangerous = false)
     {
-        var owner = _owner();
+        var owner = MessageOwner();
         if (owner is null) { return false; }
         return await MessageDialog.ShowAsync(owner, title, message, confirm: true, dangerous: dangerous);
     }
 
     public async Task ShowInfoAsync(string title, string message)
     {
-        var owner = _owner();
+        var owner = MessageOwner();
         if (owner is null) { return; }
         await MessageDialog.ShowAsync(owner, title, message, confirm: false, dangerous: false);
     }
 
     public async Task ShowWarningAsync(string title, string message)
     {
-        var owner = _owner();
+        var owner = MessageOwner();
         if (owner is null) { return; }
         await MessageDialog.ShowAsync(owner, title, message, confirm: false, dangerous: false);
     }
+
+    // An update check launched inside Settings must prompt above Settings, not its disabled owner.
+    private Window? MessageOwner()
+    {
+        var owner = _owner();
+        while (owner?.OwnedWindows.LastOrDefault(w => w.IsVisible) is Window child) { owner = child; }
+        return owner;
+    }
+
+    public Task<CodexSwitchChoice> ChooseCodexSwitchAsync(CodexSwitchInput input)
+        => _owner() is { } owner ? CodexSwitchDialog.ShowAsync(owner, input) : Task.FromResult(CodexSwitchChoice.Cancel);
 
     public async Task<string?> PickOpenFileAsync(string title, string suggestedName)
     {
@@ -68,11 +79,11 @@ public sealed class DialogService : IDialogService
         return await ApiConfigDialog.ShowAsync(owner, input);
     }
 
-    public async Task<AccountAddResult?> ShowAddAccountAsync(AppServices services)
+    public async Task<AccountAddResult?> ShowAddAccountAsync(AppServices services, bool api)
     {
         var owner = _owner();
         if (owner is null) { return null; }
-        return await AddAccountDialog.ShowAsync(owner, services);
+        return await AddAccountDialog.ShowAsync(owner, services, api);
     }
 
     public async Task<bool> ShowResetCreditsAsync(ResetCreditsInput input)
@@ -87,20 +98,6 @@ public sealed class DialogService : IDialogService
         var owner = _owner();
         if (owner is null) { return null; }
         return await SettingsDialog.ShowAsync(owner, input);
-    }
-
-    public async Task<ReferenceGuardResult?> ShowReferenceGuardAsync(ReferenceGuardInput input)
-    {
-        var owner = _owner();
-        if (owner is null) { return null; }
-        return await ReferenceGuardDialog.ShowAsync(owner, input);
-    }
-
-    public async Task<IReadOnlyList<RepairChoice>?> ShowReferenceRepairAsync(ReferenceRepairInput input)
-    {
-        var owner = _owner();
-        if (owner is null) { return null; }
-        return await ReferenceRepairDialog.ShowAsync(owner, input);
     }
 
     private static readonly FilePickerFileType JsonFilter = new("Cockpit 导出 (JSON)")

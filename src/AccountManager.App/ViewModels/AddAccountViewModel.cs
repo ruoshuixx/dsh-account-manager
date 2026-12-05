@@ -129,7 +129,7 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
         {
             _ = CancelAuthorizationAsync();
             ErrorText = string.Empty;
-            StatusText = "添加会先生成加密备份，不覆盖现有供应商；密钥只保存到 dsh 的凭据文件（.credentials.yaml）。";
+            StatusText = "添加会先生成加密备份，不覆盖现有供应商；密钥保存在管理器本地。";
         }
         else
         {

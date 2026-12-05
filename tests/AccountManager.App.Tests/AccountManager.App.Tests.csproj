@@ -14,5 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AccountManager.App\AccountManager.App.csproj" />
+    <Compile Include="..\AccountManager.Core.Tests\Hermes\FakeHermesCli.cs" Link="FakeHermesCli.cs" />
   </ItemGroup>
 </Project>

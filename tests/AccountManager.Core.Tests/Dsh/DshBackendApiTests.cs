@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using AccountManager.Core.Accounts;
 using AccountManager.Core.Dsh;
+using AccountManager.Core.Import;
 using Xunit;
 
 namespace AccountManager.Core.Tests.Dsh;
@@ -397,6 +398,26 @@ public class DshBackendApiTests
         var cred = Assert.Single(creds)!.AsObject();
         Assert.Equal("source-1", cred["value"]!["metadata"]!["cockpitID"]!.GetValue<string>());
         Assert.Equal(DshBackend.CockpitProviderId("source-1"), cred["integrationID"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImportVerifiesProvidersWithDshOnlyWhenAttached(bool localOnly)
+    {
+        using var f = new DshFixture();
+        var backend = new DshBackend(f.Home, f.Vault, f.Secrets, verifier: f.Verifier, localOnly: localOnly);
+        var import = new ImportService(backend, f.Backups, f.Secrets, f.Log);
+        var api = TestAccounts.CockpitApi("source-1", "Source", "https://api.example.test/v1", "chat_completions", "fake-key", "m1");
+        var preview = await import.PreviewAsync(WriteJson(f, "in.json", new JsonArray(api)));
+
+        var result = await import.ImportAsync(preview);
+
+        Assert.Equal(0, result.Failed);
+        var providerId = DshBackend.CockpitProviderId("source-1");
+        Assert.NotNull(ProfilePatchDocument.Load(f.PatchPath).GetProviders()?[providerId]);
+        if (localOnly) { Assert.Empty(f.Verifier.Calls); }
+        else { Assert.Equal((providerId, "openai-completions"), Assert.Single(f.Verifier.Calls)); }
     }
 
     [Fact]

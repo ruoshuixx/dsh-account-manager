@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using AccountManager.Core.Dsh;
+using AccountManager.Core.Hermes;
 using AccountManager.Core.Json;
 using AccountManager.Core.Logging;
 using AccountManager.Core.OpenCode;
@@ -26,12 +27,15 @@ public sealed class SwitchTargets
     private readonly CodexApiConfig? _codexApi;
     private readonly OmpStore? _omp;
     private readonly PiAuthStore? _pi;
+    private readonly Func<HermesAccountStore>? _hermes;
 
     public SwitchTargets(DshBackend dsh, AccountVault vault, CodexCliAuthStore codex, IOpenCodeAccounts openCode,
-        SecretRegistry secrets, AppLog? log, Func<SwitchTarget> selected, CodexApiConfig? codexApi = null, PiAuthStore? pi = null, OmpStore? omp = null)
+        SecretRegistry secrets, AppLog? log, Func<SwitchTarget> selected, CodexApiConfig? codexApi = null, PiAuthStore? pi = null,
+        OmpStore? omp = null, Func<HermesAccountStore>? hermes = null)
     {
         _codexApi = codexApi;
         _pi = pi; _omp = omp;
+        _hermes = hermes;
         _dsh = dsh ?? throw new ArgumentNullException(nameof(dsh));
         _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         _codex = codex ?? throw new ArgumentNullException(nameof(codex));
@@ -84,6 +88,7 @@ public sealed class SwitchTargets
                         return (active.Count == 1 ? IdOf(active[0].Grant) : null, string.Empty);
                     }
                 case SwitchTarget.Omp:
+                case SwitchTarget.Hermes:
                     return (null, string.Empty);
                 case SwitchTarget.Pi:
                     {
@@ -127,7 +132,9 @@ public sealed class SwitchTargets
                     return _codex.ReadCurrent() is { HasLogin: true } cli && (JsonMerge.GetString(cli.ToGrant(), "refresh") ?? string.Empty) == refresh;
                 case SwitchTarget.OpenCode:
                     return (await _openCode.ListAsync(ct).ConfigureAwait(false)).Any(l => l.Active && l.Refresh == refresh);
-                case SwitchTarget.Omp: return false;
+                case SwitchTarget.Omp:
+                case SwitchTarget.Hermes:
+                    return false;
                 case SwitchTarget.Pi:
                     return _pi?.ReadCurrent() is { HasLogin: true } login && login.Refresh == refresh;
                 default:
@@ -153,12 +160,24 @@ public sealed class SwitchTargets
     public async Task<IReadOnlyDictionary<string, IReadOnlyList<SwitchTarget>>> GetUsedByOthersAsync(SwitchTarget selected, CancellationToken ct = default)
     {
         var map = new Dictionary<string, List<SwitchTarget>>(StringComparer.Ordinal);
-        foreach (var other in Enum.GetValues<SwitchTarget>().Where(t => t != selected))
+        foreach (var other in Enum.GetValues<SwitchTarget>())
         {
-            if (other == SwitchTarget.Omp)
+            if (other == selected || (_dsh.LocalOnly && other == SwitchTarget.Dsh)) { continue; }
+            if (other is SwitchTarget.Omp or SwitchTarget.Hermes)
             {
-                try { foreach (var grant in _omp?.Logins() ?? []) { if (IdOf(grant) is {} used) { if (!map.TryGetValue(used, out var targets)) map[used] = targets = []; if (!targets.Contains(other)) targets.Add(other); } } }
-                catch (Exception ex) when (ex is not OperationCanceledException) { _log?.Warn("无法读取 OMP 账号列表"); }
+                try
+                {
+                    foreach (var grant in (other == SwitchTarget.Omp ? _omp?.Logins() : _hermes?.Invoke().Logins()) ?? [])
+                    {
+                        if (IdOf(grant) is not { } used) continue;
+                        if (!map.TryGetValue(used, out var targets)) map[used] = targets = [];
+                        if (!targets.Contains(other)) targets.Add(other);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log?.Warn("无法读取 " + other.Display() + " 账号列表");
+                }
                 continue;
             }
             var (id, _) = await GetCurrentAsync(other, ct).ConfigureAwait(false);
@@ -225,7 +244,7 @@ public sealed class SwitchTargets
 
         try { foreach (var ompGrant in _omp?.Logins() ?? []) _dsh.AbsorbLogin(ompGrant, null, "OMP", adoptUnknown: false); }
         catch (Exception) when (target != SwitchTarget.Omp) { _log?.Warn("OMP 不可用，跳过令牌写回"); }
-        _dsh.AbsorbDshGrant();
+        if (!_dsh.LocalOnly) { _dsh.AbsorbDshGrant(); }
         _dsh.AbsorbCodexCliLogin(_codex);
         AbsorbPi();
         if (logins is null) { return; }

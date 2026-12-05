@@ -2,7 +2,6 @@ using AccountManager.App.Services;
 using AccountManager.Core.Quota;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 
 namespace AccountManager.App.Views;
 
@@ -11,9 +10,7 @@ public sealed class ResetCreditRow
 {
     public string StatusText { get; init; } = string.Empty;
 
-    public IBrush StatusBackground { get; init; } = Brushes.Transparent;
-
-    public IBrush StatusForeground { get; init; } = Brushes.Gray;
+    public bool IsAvailable { get; init; }
 
     public string GrantedText { get; init; } = string.Empty;
 
@@ -58,7 +55,6 @@ public partial class ResetCreditsDialog : Window
         var rows = new List<ResetCreditRow>();
         foreach (var credit in input.List.Credits)
         {
-            var isAvailable = credit.IsAvailable;
             var countdown = ResetCreditService.FormatExpiry(credit.ExpiresAt, now);
             var expiresAbsolute = credit.ExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "未知";
             var expiresText = credit.ExpiresAt is null
@@ -68,8 +64,7 @@ public partial class ResetCreditsDialog : Window
             rows.Add(new ResetCreditRow
             {
                 StatusText = StatusTextOf(credit.Status),
-                StatusBackground = Brush(isAvailable ? "#15301F" : "#252B47"),
-                StatusForeground = Brush(isAvailable ? "#5FD08A" : "#9AA6FF"),
+                IsAvailable = credit.IsAvailable,
                 GrantedText = "发放：" + (credit.GrantedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "未知"),
                 ExpiresText = expiresText,
                 TitleText = credit.Title,
@@ -118,6 +113,4 @@ public partial class ResetCreditsDialog : Window
         "" => "未知",
         _ => status,
     };
-
-    private static IBrush Brush(string color) => new SolidColorBrush(Color.Parse(color));
 }

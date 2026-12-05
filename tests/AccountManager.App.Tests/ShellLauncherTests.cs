@@ -75,6 +75,10 @@ public class ShellLauncherTests
         => Assert.True(ShellLauncher.IsAllowedTarget(target));
 
     [Fact]
+    public void RemovedCindyProtocolIsNotLaunched()
+        => Assert.False(ShellLauncher.IsAllowedTarget("cindy://provider/import?v=1&data=eyJhIjoxfQ"));
+
+    [Fact]
     public void AnExistingLocalDirectoryIsAllowed()
     {
         var directory = NewTempDirectory();

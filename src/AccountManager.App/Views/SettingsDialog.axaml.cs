@@ -1,4 +1,5 @@
 using AccountManager.App.Services;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -6,12 +7,16 @@ using Avalonia.Platform.Storage;
 
 namespace AccountManager.App.Views;
 
-/// <summary>DSH home / profile override, auto-refresh interval, auto-switch, and WebDAV sync.</summary>
+/// <summary>Appearance, client paths, quota refresh, WebDAV sync and updates.</summary>
 public partial class SettingsDialog : Window
 {
+    private AppearancePreference _appearance;
+    private Action<AppearancePreference>? _previewAppearance;
+
     public SettingsDialog()
     {
         InitializeComponent();
+        VersionText.Text = "当前版本 v" + AppUpdateInfo.DisplayVersion;
         ScalingChanged += (_, _) => DialogWindowBounds.Fit(this);
         PositionChanged += (_, _) => DialogWindowBounds.Fit(this);
     }
@@ -21,21 +26,42 @@ public partial class SettingsDialog : Window
     public static async Task<SettingsResult?> ShowAsync(Window owner, SettingsInput input)
     {
         var dialog = new SettingsDialog();
-        dialog.HomeBox.Text = input.DshHome;
-        dialog.ProfileBox.Text = input.DshProfile;
-        dialog.ProfileHint.Text = input.DetectedProfiles.Count == 0
-            ? "在该目录下没有检测到配置档案。"
-            : "检测到的档案：" + string.Join("、", input.DetectedProfiles);
+        foreach (var child in dialog.AppearanceChoices.Children)
+        {
+            if (child is RadioButton { Tag: AppearancePreference choice } radio && choice == input.Appearance)
+                radio.IsChecked = true;
+        }
         dialog.IntervalBox.Value = input.AutoRefreshMinutes;
-        dialog.AutoSwitchBox.IsChecked = input.AutoSwitchAccount;
+        dialog.CheckUpdatesButton.Command = input.CheckUpdatesCommand;
         dialog.CodexHomeBox.Text = input.CodexHome;
         dialog.OpenCodeCliBox.Text = input.OpenCodeCliPath;
+        dialog.HermesHomeBox.Text = input.HermesHome;
         dialog.WebDavUrlBox.Text = input.WebDavUrl;
         dialog.WebDavUserBox.Text = input.WebDavUsername;
         dialog.WebDavPassBox.Watermark = input.WebDavPasswordStored ? "应用密码（已保存，留空保持不变）" : "应用密码";
         DialogWindowBounds.Fit(dialog, owner, center: true);
-        await dialog.ShowDialog(owner);
-        return dialog.Result;
+        var app = Application.Current!;
+        var previous = app.RequestedThemeVariant;
+        dialog._previewAppearance = App.ApplyAppearance;
+        try
+        {
+            await dialog.ShowDialog(owner);
+            return dialog.Result;
+        }
+        finally
+        {
+            // Only the caller commits an accepted result (it can still reject a path change).
+            // Restore the request, not the resolved color, so a system change isn't lost.
+            dialog._previewAppearance = null;
+            app.RequestedThemeVariant = previous;
+        }
+    }
+
+    private void OnAppearanceChanged(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not RadioButton { IsChecked: true, Tag: AppearancePreference choice }) { return; }
+        _appearance = choice;
+        _previewAppearance?.Invoke(choice);
     }
 
     private void OnHelp(object? sender, RoutedEventArgs e)
@@ -49,17 +75,17 @@ public partial class SettingsDialog : Window
         base.OnKeyDown(e);
     }
 
-    private async void OnBrowse(object? sender, RoutedEventArgs e)
+    private async void OnBrowseHermes(object? sender, RoutedEventArgs e)
     {
         var storage = GetTopLevel(this)?.StorageProvider;
         if (storage is null) { return; }
         var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "选择 DSH 主目录（含 profiles 文件夹）",
+            Title = "选择 Hermes 主目录或档案目录",
             AllowMultiple = false,
         });
         var path = folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
-        if (!string.IsNullOrWhiteSpace(path)) { HomeBox.Text = path; }
+        if (!string.IsNullOrWhiteSpace(path)) { HermesHomeBox.Text = path; }
     }
 
     private async void OnBrowseCodex(object? sender, RoutedEventArgs e)
@@ -98,12 +124,11 @@ public partial class SettingsDialog : Window
     {
         Result = new SettingsResult
         {
-            DshHome = HomeBox.Text?.Trim() ?? string.Empty,
-            DshProfile = ProfileBox.Text?.Trim() ?? string.Empty,
+            Appearance = _appearance,
             AutoRefreshMinutes = (int)Math.Max(1, IntervalBox.Value ?? 5),
-            AutoSwitchAccount = AutoSwitchBox.IsChecked == true,
             CodexHome = CodexHomeBox.Text?.Trim() ?? string.Empty,
             OpenCodeCliPath = OpenCodeCliBox.Text?.Trim() ?? string.Empty,
+            HermesHome = HermesHomeBox.Text?.Trim() ?? string.Empty,
             WebDavUrl = WebDavUrlBox.Text?.Trim() ?? string.Empty,
             WebDavUsername = WebDavUserBox.Text?.Trim() ?? string.Empty,
             WebDavPassword = string.IsNullOrEmpty(WebDavPassBox.Text) ? null : WebDavPassBox.Text,

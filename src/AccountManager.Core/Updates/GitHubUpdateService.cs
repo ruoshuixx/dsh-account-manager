@@ -16,7 +16,7 @@ namespace AccountManager.Core.Updates;
 /// </summary>
 public sealed class GitHubUpdateService
 {
-    private const string UserAgent = "DshAccountManager-Updater";
+    private const string UserAgent = "AIAccountManager-Updater";
     private const string ApiAccept = "application/vnd.github+json";
     private const long MaxExecutableBytes = 200L * 1024 * 1024;
     private const int MaxMetadataBytes = 1024 * 1024;

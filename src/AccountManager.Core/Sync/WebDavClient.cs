@@ -322,7 +322,7 @@ public sealed class WebDavClient
     {
         var request = new HttpRequestMessage(method, uri);
         request.Headers.Authorization = _auth;
-        request.Headers.UserAgent.ParseAdd("DshAccountManager-Sync");
+        request.Headers.UserAgent.ParseAdd("AIAccountManager-Sync");
         if (depth is not null) { request.Headers.Add("Depth", depth); }
         return request;
     }

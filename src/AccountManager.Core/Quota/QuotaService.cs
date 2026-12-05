@@ -104,7 +104,7 @@ public class QuotaService
 
     public static string ResolveError(int status) => status switch
     {
-        401 => "令牌被拒绝：访问令牌可能已过期，请先在 dsh 中刷新后重试。",
+        401 => "令牌被拒绝：访问令牌可能已过期，请重新授权该账号后重试。",
         403 => "访问被拒绝：可能无权限或网络被拦截，并不代表令牌失效，请检查该账号的访问权限。",
         429 => "请求过于频繁（HTTP 429），请稍后重试。",
         >= 500 and <= 599 => "服务暂时不可用（HTTP " + status + "），请稍后重试。",
@@ -391,9 +391,10 @@ public class QuotaService
         => node is JsonObject obj && obj.ContainsKey(name);
 
     public static string FormatDuration(DateTimeOffset? reset)
+        => reset is { } time ? FormatDuration(time - DateTimeOffset.UtcNow) : string.Empty;
+
+    private static string FormatDuration(TimeSpan span)
     {
-        if (reset is null) { return string.Empty; }
-        var span = reset.Value.ToUniversalTime() - DateTimeOffset.UtcNow;
         if (span.TotalSeconds <= 0) { return "即将重置"; }
         if (span.TotalDays >= 1) { return $"{(int)span.Days}d{span.Hours}h"; }
         if (span.TotalHours >= 1) { return $"{(int)span.Hours}h{span.Minutes}m"; }
@@ -402,4 +403,17 @@ public class QuotaService
 
     public static string? FormatAbsoluteTime(DateTimeOffset? reset)
         => reset?.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+
+    private static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
+
+    public static string FormatResetShort(DateTimeOffset? reset, DateTimeOffset now)
+    {
+        if (reset is not { } time) { return "重置未知"; }
+        var beijing = time.ToOffset(BeijingOffset);
+        var format = beijing.Date == now.ToOffset(BeijingOffset).Date ? "HH:mm" : "MM-dd HH:mm";
+        return FormatDuration(time - now) + " · " + beijing.ToString(format, CultureInfo.InvariantCulture);
+    }
+
+    public static string FormatBeijing(DateTimeOffset time)
+        => time.ToOffset(BeijingOffset).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 }

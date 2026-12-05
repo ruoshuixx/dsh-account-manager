@@ -25,8 +25,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private readonly DispatcherTimer _autoRefreshTimer;
     private readonly Dictionary<string, (string IdentityKey, AccountQuotaResult Result)> _quotaCache = new(StringComparer.Ordinal);
     private ImportPreview? _pendingImport;
-    private bool _localImport;
     private SwitchTarget? _importTarget;
+    private string? _hermesImportPath;
     private bool _quotaRunning;
     private readonly bool _backgroundWork;
     private readonly SettingsStore _settingsStore;
@@ -68,7 +68,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         var migrated = LegacyDataMigration.TakePending();
         if (migrated is not null) { _services.Log.Info("设置和日志已从 " + migrated.From + " 迁移到 " + migrated.To + "（设置：" + (migrated.SettingsMoved ? "是" : "否") + "，日志 " + migrated.LogsMoved + " 个，清除过期 " + migrated.LogsExpired + " 个，未处理 " + migrated.Problems.Count + " 项）"); }
 
-        await ReadDshAsync();
+        await ReloadAccountsAsync();
         if (Accounts.Any(a => a.IsCodex))
         {
             await AutoRefreshTickAsync();
@@ -110,18 +110,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     public bool IsWorking => IsBusy || IsQuotaBusy;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayStatusText))]
     private string _statusText = "就绪";
-
-    [ObservableProperty]
-    private string _summaryText = string.Empty;
-
-    [ObservableProperty]
-    private string _currentText = "当前账号：—";
 
     [ObservableProperty]
     private int _autoRefreshMinutes;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LogToggleText))]
     private bool _logExpanded;
 
     [ObservableProperty]
@@ -131,10 +127,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private string _importSummary = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatusWarning), nameof(DisplayStatusText))]
     private string _providerWarning = string.Empty;
-
-    [ObservableProperty]
-    private string _dshStatus = string.Empty;
 
     partial void OnAutoRefreshMinutesChanged(int value)
     {
@@ -143,11 +137,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         PersistSettings();
     }
 
-    private bool _pendingTargetRead;
     partial void OnIsBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(IsWorking));
-        if (!value && _pendingTargetRead) { _pendingTargetRead = false; Dispatcher.UIThread.Post(() => _ = ReadDshAsync()); }
+        RefreshPoolCommands();
     }
 
     partial void OnIsQuotaBusyChanged(bool value) => OnPropertyChanged(nameof(IsWorking));
@@ -161,16 +154,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private void PersistSettings() => _settingsStore.Save(_services.Settings);
 
     // ---- switch target -------------------------------------------------------
-    // Four radio boxes ("Codex", "dsh", "OpenCode", "Pi") of which exactly one is ticked at all times: a refresh token that
-    // several programs share is rejected (refresh_token_reused) as soon as one of them refreshes it.
+    // Exactly one account target is selected at a time.
 
     public SwitchTarget SelectedSwitchTarget => _services.Settings.SwitchTarget;
 
-    public bool SwitchTargetDsh
-    {
-        get => SelectedSwitchTarget == SwitchTarget.Dsh;
-        set => SelectSwitchTarget(SwitchTarget.Dsh, value);
-    }
+    public bool SupportsAccountSwitch => SelectedSwitchTarget.SupportsAccountSwitch();
 
     public bool SwitchTargetCodex
     {
@@ -192,6 +180,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         set => SelectSwitchTarget(SwitchTarget.Pi, value);
     }
 
+    public bool SwitchTargetHermes
+    {
+        get => SelectedSwitchTarget == SwitchTarget.Hermes;
+        set => SelectSwitchTarget(SwitchTarget.Hermes, value);
+    }
+
     /// <summary>Test seam: select a target without a click (no read is started).</summary>
     internal void SelectSwitchTargetForTest(SwitchTarget target)
     {
@@ -200,45 +194,40 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     }
 
     /// <summary>Ticking a box selects its target; un-ticking the selected one is refused (it stays ticked).</summary>
-    private void SelectSwitchTarget(SwitchTarget target, bool ticked)
+    private async void SelectSwitchTarget(SwitchTarget target, bool ticked)
     {
-        var changed = ticked && SelectedSwitchTarget != target;
-        if (changed)
+        if (ticked && SelectedSwitchTarget != target && !IsBusy && await ConfirmDiscardPoolAsync())
         {
             _services.Settings.SwitchTarget = target;
-            TargetReadReport = string.Empty;
+            ResetPoolState();
+            _switchTargetAvailable = false;
+            ProviderWarning = string.Empty;
+            if (ImportPanelVisible) { CancelImport(); }
             PersistSettings();
+            NotifySwitchTargetChanged();
+            if (_backgroundWork) { await ReloadAccountsAsync(); }
+            return;
         }
 
-        NotifySwitchTargetChanged();
-        // An un-tick that was refused: the box must show the tick again once the binding has finished its update.
-        if (!ticked) { Dispatcher.UIThread.Post(NotifySwitchTargetChanged); }
-        if (changed && _backgroundWork) { if (IsBusy) _pendingTargetRead = true; else _ = ReadDshAsync(); }
+        // Restore the selected tile after an untick or a declined discard.
+        Dispatcher.UIThread.Post(NotifySwitchTargetChanged);
     }
 
     private void NotifySwitchTargetChanged()
     {
         OnPropertyChanged(nameof(SelectedSwitchTarget));
-        OnPropertyChanged(nameof(SwitchTargetDsh));
+        OnPropertyChanged(nameof(SupportsAccountSwitch));
         OnPropertyChanged(nameof(SwitchTargetCodex));
         OnPropertyChanged(nameof(SwitchTargetOpenCode));
         OnPropertyChanged(nameof(SwitchTargetPi));
         OnPropertyChanged(nameof(SwitchTargetOmp));
-        OnPropertyChanged(nameof(TargetHint));
+        OnPropertyChanged(nameof(SwitchTargetHermes));
+        OnPropertyChanged(nameof(TargetAvailable));
+        OnPropertyChanged(nameof(TargetStatusText));
+        OnPropertyChanged(nameof(DisplayStatusText));
+        OnPropertyChanged(nameof(HasStatusWarning));
         foreach (var row in Accounts) { row.NotifySwitchTargetChanged(); }
     }
-
-    /// <summary>Shown beside the toolbar while Codex or OpenCode is the target: the API provider list below is still dsh's.</summary>
-    public string TargetHint => ProviderWarning.Length > 0 ? string.Empty : SelectedSwitchTarget switch
-    {
-        SwitchTarget.Codex => "Codex：导入 Responses API 后可切换",
-        SwitchTarget.OpenCode => "OpenCode：导入勾选的账号和 API",
-        SwitchTarget.Omp => "OMP：在模型列表中选择同步的 API",
-        SwitchTarget.Pi => "Pi：导入一个登录或多个 API",
-        _ => string.Empty,
-    };
-
-    partial void OnProviderWarningChanged(string value) => OnPropertyChanged(nameof(TargetHint));
 
     private void OnLog(Core.Logging.LogEntry entry)
     {
@@ -256,17 +245,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     // ---- snapshot ----------------------------------------------------------
 
     [RelayCommand]
-    private async Task ReadDshAsync()
+    private async Task ReloadAccountsAsync()
     {
         if (IsBusy) { return; }
         IsBusy = true;
-        StatusText = "正在读取 DSH …";
+        StatusText = "正在读取本地账号 …";
         try
         {
             var snapshot = await Task.Run(() => _services.LoadSnapshotAsync()).ConfigureAwait(true);
             ApplySnapshot(snapshot);
             StatusText = "已读取 " + snapshot.Accounts.Count + " 个账号。";
-            if (SelectedSwitchTarget == SwitchTarget.Dsh) _ = CheckReferencesAsync();
+            if (SupportsAccountSwitch) { await ReadSwitchTargetAsync(); }
+            else { await LoadPoolAsync(); }
         }
         catch (Exception ex)
         {
@@ -279,36 +269,36 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         }
     }
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasTargetReadReport))]
-    private string _targetReadReport = string.Empty;
-
-    public bool HasTargetReadReport => TargetReadReport.Length > 0;
-
-    [RelayCommand]
-    private async Task ReadTargetAsync()
+    private async Task ReadSwitchTargetAsync()
     {
-        if (IsBusy) return;
         var target = SelectedSwitchTarget;
-        IsBusy = true;
         try
         {
-            var report = await Task.Run(() => _services.ReadTargetAsync(target));
-            if (target != SelectedSwitchTarget) return;
-            TargetReadReport = report.TrimEnd();
-            StatusText = report.Split(Environment.NewLine)[0];
+            var (report, providers, available) = await Task.Run(() => _services.ReadTargetAsync(target));
+            foreach (var row in Accounts) row.IsApiWritten = row.IsApi && providers.Contains(row.Row.Provider);
+            _switchTargetAvailable = available;
+            if (available) _services.Log.Info(report);
+            else ReportTargetReadFailure(report);
         }
         catch (Exception ex)
         {
-            if (target != SelectedSwitchTarget) return;
-            TargetReadReport = StatusText = target.Display() + " 读取失败：" + _services.Secrets.Redact(ex.Message);
+            _switchTargetAvailable = false;
+            ReportTargetReadFailure(ex.Message);
         }
-        finally { IsBusy = false; }
+        OnPropertyChanged(nameof(TargetAvailable));
+        OnPropertyChanged(nameof(TargetStatusText));
+
+        void ReportTargetReadFailure(string detail)
+        {
+            var warning = target.Display() + " 读取失败：" + _services.Secrets.Redact(detail);
+            _services.Log.Warn(warning);
+            if (ProviderWarning.Length == 0) ProviderWarning = warning;
+        }
     }
 
     private void ApplySnapshot(AccountSnapshot snapshot)
     {
-        var previous = Accounts.ToDictionary(a => a.Key, a => (a.IsQuotaSelected, a.IsImportSelected), StringComparer.Ordinal);
+        var selected = Accounts.Where(a => a.IsQuotaSelected).Select(a => a.Key).ToHashSet(StringComparer.Ordinal);
 
         // Stable pin: the saved current Codex account goes first; everything else keeps order.
         var ordered = snapshot.Accounts
@@ -319,18 +309,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         foreach (var row in ordered)
         {
             var vm = new AccountRowViewModel(row, this);
-            vm.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName == nameof(AccountRowViewModel.IsQuotaSelected))
-                {
-                    OnPropertyChanged(nameof(SelectAllVisibleChecked));
-                }
-            };
-            if (previous.TryGetValue(vm.Key, out var state))
-            {
-                vm.IsQuotaSelected = state.IsQuotaSelected;
-                vm.IsImportSelected = state.IsImportSelected;
-            }
+            vm.IsQuotaSelected = selected.Contains(vm.Key);
 
             if (_quotaCache.TryGetValue(vm.Key, out var cached) && cached.IdentityKey == vm.IdentityKey)
             {
@@ -340,29 +319,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             Accounts.Add(vm);
         }
 
-        var codex = Accounts.Count(a => a.IsCodex);
-        var api = Accounts.Count(a => a.IsApi);
-        var current = Accounts.FirstOrDefault(a => a.IsCurrent);
-        SummaryText = "共 " + Accounts.Count + " 项（Codex " + codex + " · API " + api + "） · 供应商 " + snapshot.ProviderCount;
-        CurrentText = current is null ? "当前账号：—" : "当前账号（" + SelectedSwitchTarget.Display() + "）：" + current.Title;
-        ProviderWarning = string.Join("；", new[] { snapshot.Warning, snapshot.TargetNote }.Where(t => !string.IsNullOrEmpty(t)));
-        UpdateDshStatus();
-        OnPropertyChanged(nameof(SelectAllVisibleChecked));
+        AccountRowViewModel.AssignTeamColors(Accounts);
+        ProviderWarning = string.Join("；", new[] { _services.MigrationWarning, snapshot.Warning, snapshot.TargetNote }.Where(t => !string.IsNullOrEmpty(t)));
+        NotifySelectionChanged();
+        ApplyPoolRows();
     }
 
-    private void UpdateDshStatus() => DshStatus = _services.DshStatus;
-
     // ---- quota -------------------------------------------------------------
-
-    public bool CanQuerySelected => Accounts.Any(a => a.IsQuotaSelected && a.IsCodex);
 
     [RelayCommand]
     private async Task QuerySelectedAsync()
     {
-        var rows = Accounts.Where(a => a.IsQuotaSelected && a.IsCodex).ToList();
+        var onlySelected = HasSelection;
+        var rows = Accounts.Where(a => a.IsCodex && (!onlySelected || a.IsQuotaSelected)).ToList();
         if (rows.Count == 0)
         {
-            StatusText = "请先勾选要查询额度的 Codex 账号（左侧“选择”列）。";
+            StatusText = onlySelected ? "勾选项中没有可查询额度的订阅账号。" : "没有可查询额度的订阅账号。";
             return;
         }
 
@@ -378,6 +350,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         _quotaRunning = true;
         IsQuotaBusy = true;
         var done = 0;
+        foreach (var row in rows) { row.IsRefreshing = true; }
         StatusText = "正在查询额度 0/" + rows.Count + " …";
         var progress = new Progress<AccountQuotaResult>(result =>
         {
@@ -388,7 +361,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             {
                 ApplyQuota(target, result, fromCache: false);
                 _quotaCache[target.Key] = (target.IdentityKey, result);
-                _burn.Record(target.Key, AutoSwitchPolicy.Remaining(ToCandidate(target, result)), result.CheckedAt);
             }
         });
 
@@ -406,6 +378,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         finally
         {
             _quotaRunning = false;
+            foreach (var row in rows) { row.IsRefreshing = false; }
             IsQuotaBusy = false;
         }
     }
@@ -416,7 +389,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         row.QuotaWk = QuotaCellViewModel.FromResult(result, primary: false);
         row.SetState(QuotaCellViewModel.StateText(result.State.ToString()));
         if (result.State is QuotaResultState.Success or QuotaResultState.Partial or QuotaResultState.NoData
-            && result.Usage is { } usage) { row.ApplyLivePlan(usage.Plan, result.CheckedAt); }
+            && result.Usage is { } usage)
+        {
+            var wasTeam = row.IsTeamPlan;
+            row.ApplyLivePlan(usage.Plan, result.CheckedAt);
+            if (!fromCache && wasTeam != row.IsTeamPlan) { AccountRowViewModel.AssignTeamColors(Accounts); }
+        }
 
         // A live subscription refresh rides along with the quota query. A value is moved and persisted
         // into the local mirror so it survives a list rebuild or restart; an authoritative "no expiry"
@@ -438,15 +416,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         row.RefreshSubscriptionClock();
 
         var credits = row.IsCodex ? result.Usage?.ResetCreditsAvailable : null;
-        row.HasResetCredits = credits is not null;
-        row.ResetCreditsText = !row.IsCodex
-            ? string.Empty
-            : (credits is null ? "重置" : "重置×" + credits);
-        row.ResetCreditsTooltip = !row.IsCodex
-            ? string.Empty
-            : (credits is null
-                ? "点击查询并使用一张 Codex 重置券（会先弹出到期明细并确认）。"
-                : "可用重置次数：" + credits + "（来自服务器实时额度响应）；点击查看明细并重置。");
+        row.HasResetCredits = credits > 0;
+        row.ResetCreditsText = credits is null ? string.Empty : $"×{credits}";
+        row.ResetCreditsTooltip = credits is null ? string.Empty : $"额度重置：剩 {credits} 次（点击后会先确认再使用）";
 
         if (!string.IsNullOrWhiteSpace(result.Message) && result.State is QuotaResultState.Error or QuotaResultState.Expired or QuotaResultState.MissingToken)
         {
@@ -490,8 +462,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     {
         get
         {
-            var visible = Accounts.Where(a => a.IsVisible).ToList();
-            return visible.Count > 0 && visible.All(a => a.IsQuotaSelected);
+            var any = false;
+            foreach (var row in Accounts)
+            {
+                if (!row.IsVisible) { continue; }
+                if (!row.IsQuotaSelected) { return false; }
+                any = true;
+            }
+            return any;
         }
         set
         {
@@ -500,103 +478,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     }
 
     // ---- row actions -------------------------------------------------------
-
-    public Task SwitchAsync(AccountRowViewModel row) => SwitchCoreAsync(row, interactive: true);
-
-    /// <summary>
-    /// Switches the selected target to this account. When another program currently uses the same account both would
-    /// share one refresh token and may invalidate each other: a manual switch asks first, the automatic one never gets here.
-    /// </summary>
-    private async Task SwitchCoreAsync(AccountRowViewModel row, bool interactive)
-    {
-        if (IsBusy) { return; }
-        var target = _services.Settings.SwitchTarget;
-        var name = target.Display();
-        if (row.IsCurrent)
-        {
-            StatusText = row.Title + " 已经是 " + name + " 的当前账号。";
-            // A manual click also opens Codex, or offers a restart if it still has an older login.
-            if (target == SwitchTarget.Codex && interactive)
-            {
-                IsBusy = true;
-                try
-                {
-                    var (launch, _) = await PrepareCodexSwitchAsync();
-                    await OfferCodexRestartAsync(launch, "需要重启后才会用上“" + row.Title + "”（如果它还在用之前的登录）。");
-                }
-                catch (Exception ex)
-                {
-                    StatusText = _services.Secrets.Redact(ex.Message);
-                    await _dialogs.ShowWarningAsync("切换失败", StatusText);
-                }
-                finally { IsBusy = false; }
-            }
-            return;
-        }
-
-        IsBusy = true;
-        StatusText = "正在切换 " + name + " 账号 …";
-        CodexLaunchPlan? codexLaunch = null;
-        var stopDeclined = false;
-        try
-        {
-            IReadOnlyList<SwitchTarget> others;
-            try { others = await Task.Run(() => _services.GetOtherTargetUsersAsync(row.Row.CredentialId)).ConfigureAwait(true); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { others = Array.Empty<SwitchTarget>(); _services.Log.Warn("无法确认其它程序是否在用该账号：" + _services.Secrets.Redact(ex.Message)); }
-            if (others.Count > 0)
-            {
-                if (!interactive)
-                {
-                    StatusText = "自动切换：" + row.Title + " 正被 " + OtherNames(others) + " 使用，已跳过。";
-                    return;
-                }
-
-                var confirmed = await _dialogs.ConfirmAsync("账号正被其它程序使用",
-                    row.Title + " 当前正被 " + OtherNames(others) + " 使用。\n\n切换后 " + name + " 和 " + OtherNames(others)
-                    + " 会共用同一个刷新令牌：其中一个刷新令牌后，另一个的登录会失效（refresh_token_reused），之后需要重新登录。\n\n仍要切换到 " + name + " 吗？");
-                if (!confirmed) { StatusText = "已取消切换。"; return; }
-            }
-
-            if (target == SwitchTarget.Codex && interactive) { (codexLaunch, stopDeclined) = await PrepareCodexSwitchAsync(); }
-            var result = await Task.Run(() => _services.SwitchAsync(row.Row.CredentialId)).ConfigureAwait(true);
-            if (target == SwitchTarget.Codex && result.Changed && !(OperatingSystem.IsWindows() && stopDeclined))
-            {
-                await Task.Run(() => RetagCodexThreads(row.IsApi ? CodexApiConfig.ProviderId : "openai")).ConfigureAwait(true);
-            }
-            StatusText = result.Changed ? "已切换 " + name + " 账号：" + result.Label : result.Label + " 已是 " + name + " 的当前账号。";
-            if (result.Changed && result.Note.Length > 0) { StatusText += " · " + result.Note; }
-            if (codexLaunch is not null)
-            {
-                await OfferCodexRestartAsync(codexLaunch, "重启后才会使用新的" + (row.IsApi ? " API" : "账号") + "。");
-                codexLaunch = null;
-            }
-            if (result.ReauthRequired)
-            {
-                await _dialogs.ShowWarningAsync("需要重新登录", "该账号的访问令牌已过期：切号只把它写给 " + name + "，不会自动刷新登录。请先重新授权该账号。");
-            }
-        }
-        catch (Exception ex)
-        {
-            // A failed write should not leave an app we closed stranded. No sidebar edit is needed for recovery.
-            if (codexLaunch is { ConfirmRestart: false })
-            {
-                try { _services.Log.Info(await Task.Run(() => _services.CodexDesktop.StartAsync()).ConfigureAwait(true)); }
-                catch (Exception startError) { _services.Log.Warn("重新打开 Codex 失败：" + _services.Secrets.Redact(startError.Message)); }
-            }
-            StatusText = _services.Secrets.Redact(ex.Message);
-            await _dialogs.ShowWarningAsync("切换失败", StatusText);
-        }
-        finally
-        {
-            IsBusy = false;
-        }
-
-        var status = StatusText;
-        await ReadDshAsync();
-        if (!string.IsNullOrEmpty(status) && StatusText.StartsWith("已读取", StringComparison.Ordinal)) { StatusText = status; }
-    }
-
-    private sealed record CodexLaunchPlan(string Name, bool ConfirmRestart, bool Restart, bool ShareProjects);
 
     /// <summary>On Windows a running desktop must never have its thread databases edited.</summary>
     private void RetagCodexThreads(string provider)
@@ -610,78 +491,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             if (!string.IsNullOrEmpty(note)) { _services.Log.Info(note); }
         }
         catch (Exception ex) { _services.Log.Warn("共享 Codex 对话失败（不影响切换）：" + _services.Secrets.Redact(ex.Message)); }
-    }
-
-    /// <summary>Asks and stops the desktop before any account write. Managed daemons still restart after the switch.</summary>
-    private async Task<(CodexLaunchPlan? Launch, bool StopDeclined)> PrepareCodexSwitchAsync()
-    {
-        var desktop = _services.CodexDesktop;
-        string name;
-        bool running;
-        bool desktopRunning;
-        bool installed;
-        try
-        {
-            (name, running, desktopRunning, installed) = await Task.Run(() =>
-            {
-                var foundDesktop = desktop.IsDesktopRunning();
-                return (desktop.Name, foundDesktop || desktop.IsRunning(), foundDesktop, !foundDesktop && desktop.IsInstalled());
-            }).ConfigureAwait(true);
-        }
-        catch (Exception ex) { _services.Log.Warn("无法检测 Codex：" + _services.Secrets.Redact(ex.Message)); return (null, false); }
-        if (!running && !installed)
-        {
-            // Not found: say what was seen, so a renamed app can be recognised next time.
-            var seen = await Task.Run(desktop.Describe).ConfigureAwait(true);
-            if (seen.Length > 0) { _services.Log.Info("没有检测到运行中的" + name + "，未提示重启。看到的进程：" + seen); }
-            return (null, false);
-        }
-
-        if (running && !desktopRunning) { return (new(name, ConfirmRestart: true, Restart: true, ShareProjects: installed), false); }
-        if (desktopRunning)
-        {
-            if (!await _dialogs.ConfirmAsync("关闭 " + name,
-                "切换需要先关闭 " + name + "，再写入新账号并重新打开。现在关闭吗？正在进行的对话或任务会被中断。")) { return (null, true); }
-            var status = StatusText;
-            StatusText = "正在关闭" + name + " …";
-            var daemonRunning = await Task.Run(async () =>
-            {
-                _services.Log.Info(await desktop.StopAsync().ConfigureAwait(false));
-                if (desktop.IsDesktopRunning()) { throw new InvalidOperationException("没能关闭" + name + "，已取消切换，请完全退出后重试。"); }
-                return desktop.IsRunning();
-            }).ConfigureAwait(true);
-            StatusText = status;
-            return (new(name, ConfirmRestart: false, Restart: daemonRunning, ShareProjects: true), false);
-        }
-        return (new(name, ConfirmRestart: false, Restart: false, ShareProjects: true), false);
-    }
-
-    /// <summary>After a manual switch: shares local projects while stopped, then starts the app or restarts its daemon.</summary>
-    private async Task OfferCodexRestartAsync(CodexLaunchPlan? launch, string why)
-    {
-        if (launch is null) { return; }
-        var desktop = _services.CodexDesktop;
-        var name = launch.Name;
-        if (launch.ConfirmRestart && !await _dialogs.ConfirmAsync("重启 " + name,
-            name + why + "\n\n现在重启" + name + "吗？正在进行的对话或任务会被中断。")) { return; }
-
-        var status = StatusText;
-        StatusText = (launch.Restart ? "正在重启" + name : "正在启动 Codex 桌面版") + "，窗口出现前请稍候 …";
-        try
-        {
-            var result = await Task.Run(async () =>
-            {
-                if (launch.ShareProjects) { ShareCodexLocalProjects(); }
-                return await (launch.Restart ? desktop.RestartAsync() : desktop.StartAsync()).ConfigureAwait(false);
-            }).ConfigureAwait(true);
-            _services.Log.Info(result);
-            // Replace the "restart needed" hint with the actual launch result.
-            StatusText = status.Split(" · ")[0].TrimEnd('。') + " · " + result;
-        }
-        catch (Exception ex)
-        {
-            StatusText = status + " · " + (launch.Restart ? "重启" + name : "启动 Codex 桌面版") + "失败：" + _services.Secrets.Redact(ex.Message);
-        }
     }
 
     /// <summary>Best effort only; a sidebar issue must never fail an account switch or desktop launch.</summary>
@@ -772,8 +581,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         if (IsBusy) { return; }
         var detail = row.IsCodex
             ? "将永久删除该 Codex 账号在本工具账号库中的凭据（凭据 " + row.Row.CredentialId + "），并先做加密备份。"
-                + (row.Row.Active ? "\n\n这是 dsh 当前使用的账号：删除后 dsh 将没有可用的 Codex 账号，直到你切换到另一个账号。" : string.Empty)
-            : "将永久删除供应商 “" + row.Row.Provider + "” 在 dsh 配置中的定义，并删除其 API Key 引用（先做加密备份；删除后可在状态栏点“撤销”从备份恢复）。";
+            : "将永久删除本地供应商 “" + row.Row.Provider + "” 及其 API Key（先做加密备份；删除后可在状态栏点“撤销”恢复）。";
         var confirmed = await _dialogs.ConfirmAsync("删除账号", row.Title + "\n\n" + detail + (row.IsCodex ? "\n\n此操作不可撤销，是否继续？" : "\n\n是否继续？"), dangerous: true);
         if (!confirmed) { return; }
 
@@ -781,18 +589,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         StatusText = "正在删除 …";
         try
         {
-            ReferenceResolution? resolution = null;
-            if (row.IsApi)
-            {
-                var guard = await GuardReferencesAsync(row.Row.Provider, row.Title, null).ConfigureAwait(true);
-                if (!guard.Proceed) { StatusText = "已取消删除。"; return; }
-                resolution = guard.Resolution;
-            }
-
-            var result = await Task.Run(() => _services.DeleteAsync(row.Row, resolution)).ConfigureAwait(true);
+            var result = await Task.Run(() => _services.DeleteAsync(row.Row)).ConfigureAwait(true);
             if (result.Removed)
             {
-                if (row.IsApi) { SetUndo(row.Row.Provider, row.Title, result.Backup); }
+                if (row.IsApi) { SetUndo(row.Row.Provider, row.Title, result.Backup); PersistSettings(); }
                 StatusText = "删除成功" + (string.IsNullOrWhiteSpace(result.Backup) ? "" : "；备份：" + result.Backup);
                 if (!string.IsNullOrWhiteSpace(result.Warning)) { await _dialogs.ShowWarningAsync("删除完成但有提示", result.Warning); }
             }
@@ -813,7 +613,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             IsBusy = false;
         }
 
-        await ReadDshAsync();
+        await ReloadAccountsAsync();
     }
 
     /// <summary>
@@ -828,7 +628,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         var rows = Accounts.Where(a => a.IsQuotaSelected && a.IsVisible).ToList();
         if (rows.Count == 0)
         {
-            StatusText = "请先勾选要删除的账号或 API（左侧“选择”列，或顶部“全选”）。";
+            StatusText = "请先勾选要删除的账号或 API。";
             return;
         }
 
@@ -845,6 +645,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         IsBusy = true;
         var removed = 0;
         var failures = new List<string>();
+        var warnings = new List<string>();
+        var removedApi = false;
         try
         {
             for (var i = 0; i < rows.Count; i++)
@@ -853,19 +655,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
                 StatusText = "正在删除 " + (i + 1) + "/" + rows.Count + "：" + row.Title;
                 try
                 {
-                    ReferenceResolution? resolution = null;
-                    if (row.IsApi)
-                    {
-                        var guard = await GuardReferencesAsync(row.Row.Provider, row.Title, null).ConfigureAwait(true);
-                        if (!guard.Proceed) { failures.Add(row.Title + "：已取消（仍有设置引用它）。"); continue; }
-                        resolution = guard.Resolution;
-                    }
-
-                    var result = await Task.Run(() => _services.DeleteAsync(row.Row, resolution)).ConfigureAwait(true);
+                    var result = await Task.Run(() => _services.DeleteAsync(row.Row)).ConfigureAwait(true);
                     if (result.Removed)
                     {
                         removed++;
-                        if (row.IsApi) { SetUndo(row.Row.Provider, row.Title, result.Backup); }
+                        if (row.IsApi) { SetUndo(row.Row.Provider, row.Title, result.Backup); removedApi = true; }
+                        if (!string.IsNullOrWhiteSpace(result.Warning)) { warnings.Add(row.Title + "：" + result.Warning); }
                     }
                     else { failures.Add(row.Title + "：" + (string.IsNullOrWhiteSpace(result.Warning) ? "未删除。" : result.Warning)); }
                 }
@@ -880,13 +675,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             IsBusy = false;
         }
 
+        if (removedApi) PersistSettings();
+        if (warnings.Count > 0) await _dialogs.ShowWarningAsync("删除完成但有提示", string.Join("\n", warnings));
         if (failures.Count > 0)
         {
             await _dialogs.ShowWarningAsync("部分删除未完成",
                 "成功 " + removed + " 项，失败 " + failures.Count + " 项：\n\n" + string.Join("\n", failures));
         }
 
-        await ReadDshAsync();
+        await ReloadAccountsAsync();
         StatusText = "已删除 " + removed + "/" + rows.Count + " 项。" + (failures.Count > 0 ? " " + failures.Count + " 项失败。" : "");
     }
 
@@ -907,7 +704,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             HasCredential = !string.IsNullOrWhiteSpace(row.Row.CredentialId),
             HasFast = twins.Count > 0,
             QueryModelsAsync = (url, key, recommended, ct) => _services.QueryModelsAsync(row.Row, url, key, recommended, ct),
-            FastTwinIds = twins,
         };
 
         IsBusy = true;
@@ -916,27 +712,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         {
             var result = await _dialogs.ShowApiConfigAsync(input);
             if (result is null) { return; }
-            ReferenceResolution? resolution = null;
-            // The hidden Fast twins go with a switched-off tick (or an address / protocol that no longer qualifies).
-            var keptTwins = result.Fast && ApiFastTwins.Qualifies(result.BaseUrl, result.UseResponses)
-                ? result.Models.Where(ApiFastTwins.CanAddTwin).Select(ApiFastTwins.TwinId).ToHashSet(StringComparer.Ordinal) : new HashSet<string>();
-            var removedModels = input.Models.Concat(input.FastTwinIds)
-                .Where(m => !result.Models.Contains(m, StringComparer.Ordinal) && !keptTwins.Contains(m, StringComparer.Ordinal)).ToList();
-            if (removedModels.Count > 0)
-            {
-                var guard = await GuardReferencesAsync(row.Row.Provider, row.Title, removedModels).ConfigureAwait(true);
-                if (!guard.Proceed) { StatusText = "已取消保存。"; return; }
-                resolution = guard.Resolution;
-            }
-
             StatusText = "正在保存供应商配置 …";
-            var save = await Task.Run(() => _services.SaveApiAsync(row.Row, result.DisplayName, result.BaseUrl, result.Models, result.NewKey, result.UseResponses, resolution, result.Fast)).ConfigureAwait(true);
+            var save = await Task.Run(() => _services.SaveApiAsync(row.Row, result.DisplayName, result.BaseUrl, result.Models, result.NewKey, result.UseResponses, result.Fast)).ConfigureAwait(true);
             StatusText = save.Updated && save.Complete ? "已保存供应商配置。" : "保存结果需要检查。";
             if (!string.IsNullOrWhiteSpace(save.Warning)) { StatusText += " " + save.Warning; }
             if (!string.IsNullOrWhiteSpace(save.FastNote)) { StatusText += " " + save.FastNote; }
             outcome = StatusText;
             if (!save.Updated || !save.Complete) { await _dialogs.ShowWarningAsync("保存需要检查", string.IsNullOrWhiteSpace(save.Warning) ? "未做任何修改。" : save.Warning); }
-            else if (save.RuntimeVerified == false) { await _dialogs.ShowWarningAsync("已保存，未能确认 dsh 已生效", save.Warning); }
         }
         catch (Exception ex)
         {
@@ -948,17 +730,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             IsBusy = false;
         }
 
-        await ReadDshAsync();
+        await ReloadAccountsAsync();
         if (outcome is not null) { StatusText = outcome; }
     }
 
     [RelayCommand]
-    private async Task AddAccountAsync()
+    private Task AddLoginAsync() => AddAccountAsync(api: false);
+
+    [RelayCommand]
+    private Task AddApiAsync() => AddAccountAsync(api: true);
+
+    private async Task AddAccountAsync(bool api)
     {
         if (IsBusy) { return; }
-        IsBusy = true; // Pause quota/auto-switch for the entire modal, not only the final write.
+        IsBusy = true;
         AccountAddResult? result = null;
-        try { result = await _dialogs.ShowAddAccountAsync(_services); }
+        try { result = await _dialogs.ShowAddAccountAsync(_services, api); }
         catch (Exception ex)
         {
             StatusText = _services.Secrets.Redact(ex.Message);
@@ -966,12 +753,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         }
         finally { IsBusy = false; }
         if (result is null) { return; }
-        await ReadDshAsync();
+        await ReloadAccountsAsync();
         StatusText = result.Complete ? "已保存：" + result.Label + "。" : "添加结果需要检查。";
         if (!string.IsNullOrWhiteSpace(result.Warning)) { StatusText += " " + result.Warning; }
         if (!string.IsNullOrWhiteSpace(result.FastNote)) { StatusText += " " + result.FastNote; }
         if (!result.Complete) { await _dialogs.ShowWarningAsync("添加结果需要检查", result.Warning); }
-        else if (result.RuntimeVerified == false) { await _dialogs.ShowWarningAsync("已保存，未能确认 dsh 已生效", result.Warning); }
     }
 
     // ---- import / export ---------------------------------------------------
@@ -981,18 +767,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     {
         var select = ImportRows.Any(row => !row.IsImportSelected);
         foreach (var row in ImportRows) row.IsImportSelected = select;
-    }
-
-    [RelayCommand]
-    private void ImportExisting()
-    {
-        if (IsBusy) return;
-        _pendingImport = null; _localImport = true; _importTarget = SelectedSwitchTarget;
-        ImportRows.Clear(); ClearImportPlan();
-        foreach (var entry in Accounts.Where(r => (r.IsCodex || r.IsApi) && r.Row.CredentialId.Length > 0))
-            ImportRows.Add(new AccountRowViewModel(entry.Row, new NoopRowActions()) { IsImportSelected = false });
-        ImportSummary = "从已有配置导入到 " + SelectedSwitchTarget.Display() + "：勾选账号和 API，再确认导入。";
-        ImportPanelVisible = true;
     }
 
     [RelayCommand]
@@ -1007,17 +781,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         StatusText = "正在解析导入文件 …";
         try
         {
-            var preview = await Task.Run(() => _services.PreviewAsync(path));
-            _pendingImport = preview; _localImport = false; _importTarget = target;
+            var hermesPath = target == SwitchTarget.Hermes ? _services.HermesAuthPath : null;
+            var preview = await Task.Run(() => _services.PreviewAsync(path, directCodex: hermesPath is not null));
+            _pendingImport = preview; _importTarget = target; _hermesImportPath = hermesPath;
             ImportRows.Clear();
-            foreach (var item in preview.Rows)
-            {
-                ImportRows.Add(PreviewToRow(item));
-            }
-
-            LoadImportPlan(preview);
+            foreach (var item in preview.Rows) ImportRows.Add(PreviewToRow(item));
+            if (hermesPath is null) LoadImportPlan(preview);
+            else SetHermesImportNotes(hermesPath, preview.SkippedApiRows, preview.SkippedInvalidRows);
             ImportPanelVisible = true;
-            ImportSummary = "预览 " + preview.Rows.Count + " 条；勾选账号和 API，导入到 " + target.Display() + "。";
+            ImportSummary = hermesPath is null
+                ? "预览 " + ImportRows.Count + " 条；勾选账号和 API，导入到 " + target.Display() + "。"
+                : "预览 " + ImportRows.Count + " 个 Codex 登录；勾选要加入 Hermes 账号池的登录。";
             StatusText = ImportSummary;
         }
         catch (Exception ex)
@@ -1031,7 +805,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         }
     }
 
-    private static AccountRowViewModel PreviewToRow(ImportPreviewRow item)
+    private void SetHermesImportNotes(string path, int skippedApis = 0, int skippedInvalid = 0)
+    {
+        ImportNotes = "写入 " + path + "；保留已有账号，不改变 Hermes 当前模型和轮换顺序。"
+            + (skippedApis > 0 ? " 文件中的 " + skippedApis + " 个 API 账号不导入。" : "")
+            + (skippedInvalid > 0 ? " 文件中的 " + skippedInvalid + " 个无效登录已略过。" : "");
+        HasImportNotes = true;
+    }
+
+    private AccountRowViewModel PreviewToRow(ImportPreviewRow item)
     {
         var row = new AccountRow
         {
@@ -1046,13 +828,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             Status = item.Status,
             StatusCode = "Import",
         };
-        return new AccountRowViewModel(row, new NoopRowActions()) { IsImportSelected = true };
+        return new AccountRowViewModel(row, this) { IsImportSelected = true };
     }
 
     [RelayCommand]
     private void CancelImport()
     {
-        _pendingImport = null; _localImport = false; _importTarget = null;
+        _pendingImport = null; _importTarget = null; _hermesImportPath = null;
         ImportRows.Clear();
         ClearImportPlan();
         ImportPanelVisible = false;
@@ -1063,7 +845,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private async Task CommitImportAsync()
     {
         if (IsBusy) { return; }
-        if (_pendingImport is null && !_localImport) { return; }
+        if (_pendingImport is null) { return; }
         if (_importTarget.HasValue && _importTarget != SelectedSwitchTarget) { await _dialogs.ShowWarningAsync("目标已改变", "请重新选择导入来源并预览。"); return; }
         var preview = _pendingImport;
         var selectedKeys = ImportRows
@@ -1079,35 +861,55 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
 
         var chosen = ImportRows.Where(r => r.IsImportSelected).ToList();
         var target = _importTarget;
-        var single = target is SwitchTarget.Dsh or SwitchTarget.Codex or SwitchTarget.Pi;
+        var hermesPath = target == SwitchTarget.Hermes ? _hermesImportPath : null;
+        var single = target is SwitchTarget.Codex or SwitchTarget.Pi;
         var many = single && chosen.Count(r => r.IsCodex) > 1;
-        if (_localImport && many) { await _dialogs.ShowWarningAsync("只能选择一个登录账号", "该目标只有一个当前登录。请保留一个账号，API 可多选。"); return; }
-        if (preview != null) {
-            preview.SelectedKeys = selectedKeys;
-            preview.SelectedRepairKeys = ImportRepairs.Where(r => r.IsSelected).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
-        }
+        preview.SelectedKeys = selectedKeys;
         var action = target == null ? "写入本地配置" : $"导入到 {target.Value.Display()}";
-        var detail = many ? "多个登录仅保存到本地账号库，不改变目标当前登录。" : single && chosen.Any(r => r.IsCodex) ? "所选登录将成为目标的当前账号。" : "";
-        var confirmed = await _dialogs.ConfirmAsync(action, $"已勾选 {chosen.Count(r => r.IsCodex)} 个账号、{chosen.Count(r => r.IsApi)} 个 API。" + (preview != null ? "先增量更新本地配置。" : "") + detail + "是否继续？");
+        var detail = many ? "多个登录仅保存到本地账号库，不改变目标当前登录。"
+            : single && chosen.Any(r => r.IsCodex) ? "所选登录将成为目标的当前账号。" : "";
+        var confirmation = hermesPath is null
+            ? $"已勾选 {chosen.Count(r => r.IsCodex)} 个账号、{chosen.Count(r => r.IsApi)} 个 API。先增量更新本地配置。" + detail
+            : $"把 {chosen.Count} 个登录合并到 {hermesPath}。不会改动原 JSON 或本地账号库。\n\n"
+                + "如果 Hermes 和其他客户端同时续期同一份登录，可能导致其中一边掉线；建议只让一个客户端续期。";
+        var confirmed = await _dialogs.ConfirmAsync(action, confirmation + "\n\n是否继续？");
         if (!confirmed) { return; }
 
+        string? codexSwitchId = null;
         IsBusy = true;
         StatusText = "正在导入 …";
         try
         {
-            var messages = new List<string>();
-            List<string> accounts, apis;
-            if (preview != null) {
-                var result = await Task.Run(() => _services.ImportAsync(preview));
-                messages.AddRange(result.Messages);
-                accounts = result.AccountIds; apis = result.ApiIds;
-            } else {
-                accounts = chosen.Where(r => r.IsCodex).Select(r => r.Row.CredentialId).ToList();
-                apis = chosen.Where(r => r.IsApi).Select(r => r.Row.Provider).ToList();
+            if (hermesPath is not null)
+            {
+                var result = await Task.Run(() => _services.ImportHermes(hermesPath, preview, []));
+                CancelImport();
+                StatusText = $"Hermes：新增 {result.Added}，已存在 {result.Existing}，无效 {result.Invalid}，身份冲突 {result.Conflicts}。";
+                var rootNote = result.InRoot == 0 ? "" : $"\n另有 {result.InRoot} 个登录已存于 Hermes 主目录，不复制到当前档案。";
+                var expiredNote = result.ExpiredAccessTokens == 0 ? ""
+                    : $"\n新增登录中有 {result.ExpiredAccessTokens} 个访问令牌已到期，Hermes 将尝试续期；续期是否可用未验证。";
+                var conflictNote = result.Conflicts == 0 ? "" : "\n相同账号若选中了不同令牌，请重新预览并只勾选其中一份。";
+                var backupNote = result.Backup is null ? "" : "\n加密备份：" + result.Backup;
+                await _dialogs.ShowInfoAsync("Hermes 导入结果", StatusText + rootNote + expiredNote + conflictNote + backupNote
+                    + (result.Added > 0 ? "\n在 Hermes 中选择 ChatGPT/Codex 订阅；用新会话查看新账号。" : ""));
+                await LoadPoolAsync();
+                return;
             }
+
+            var imported = await Task.Run(() => _services.ImportAsync(preview));
+            var messages = imported.Messages.ToList();
+            var accounts = imported.AccountIds;
+            var apis = imported.ApiIds;
             if (target.HasValue) {
                 if (many) { accounts.Clear(); messages.Add("多个登录已按本地导入结果处理，未切换当前登录。"); }
-                messages.Add(target.Value.Display() + "：" + await Task.Run(() => _services.ImportToTargetAsync(target.Value, accounts, apis)));
+                else if (target == SwitchTarget.Codex && accounts.Count == 1)
+                {
+                    // Use the same desktop/CLI/cancel choice as the row action, after the local import.
+                    codexSwitchId = accounts[0];
+                    accounts.Clear();
+                }
+                var report = await Task.Run(() => _services.ImportToTargetAsync(target.Value, accounts, apis));
+                if (report.Length > 0) { messages.Add(target.Value.Display() + "：" + report); }
                 PersistSettings();
             }
             CancelImport();
@@ -1124,17 +926,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             IsBusy = false;
         }
 
-        await ReadDshAsync();
+        await ReloadAccountsAsync();
+        if (SelectedSwitchTarget == SwitchTarget.Codex && codexSwitchId is not null &&
+            Accounts.FirstOrDefault(row => row.Row.CredentialId == codexSwitchId) is { } importedRow)
+        {
+            await SwitchAsync(importedRow);
+        }
     }
 
     [RelayCommand]
-    private async Task ExportAsync()
+    private Task ExportAsync() => ExportRowsAsync(Accounts.Where(a => a.IsQuotaSelected));
+
+    public Task ExportRowAsync(AccountRowViewModel row) => ExportRowsAsync([row]);
+
+    private async Task ExportRowsAsync(IEnumerable<AccountRowViewModel> rows)
     {
         if (IsBusy) { return; }
-        var ids = Accounts.Where(a => a.IsQuotaSelected && !string.IsNullOrWhiteSpace(a.Row.CredentialId))
-            .Select(a => a.Row.CredentialId)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        var ids = rows.Select(a => a.Row.CredentialId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
         if (ids.Count == 0)
         {
             await _dialogs.ShowWarningAsync("无可导出的账号", "请先在「选择」列勾选要导出的已保存账号。");
@@ -1168,43 +976,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
 
     // ---- auto refresh ------------------------------------------------------
 
-    private readonly QuotaBurnEstimator _burn = new();
-    private DateTime _lastFullQuotaSweep = DateTime.MinValue;
-    private DateTime? _lastAutoSwitch;
-    private bool _allExhausted;
-
-    /// <summary>Minimum time between two automatic switches, unless the active window is spent.</summary>
-    private static readonly TimeSpan AutoSwitchCooldown = TimeSpan.FromMinutes(3);
-
     private async Task AutoRefreshTickAsync()
     {
         if (IsBusy || _quotaRunning) { return; }
-        var autoSwitch = _services.Settings.AutoSwitchAccount;
-        var current = Accounts.FirstOrDefault(a => a.IsCurrent);
+        var current = Accounts.FirstOrDefault(a => a.IsCodex && a.IsCurrent);
 
-        List<AccountRowViewModel> rows;
-        if (autoSwitch)
-        {
-            // While a window is burning the active account is re-polled on the short cadence; every
-            // Codex account is still swept on the configured cadence so switch targets stay fresh.
-            var normal = TimeSpan.FromMinutes(Math.Max(1, _services.Settings.AutoRefreshMinutes));
-            var fullSweepDue = DateTime.UtcNow - _lastFullQuotaSweep >= normal;
-            if (!fullSweepDue && current is not null)
-            {
-                rows = new List<AccountRowViewModel> { current };
-            }
-            else
-            {
-                rows = Accounts.Where(a => a.IsCodex).ToList();
-                _lastFullQuotaSweep = DateTime.UtcNow;
-            }
-        }
-        else
-        {
-            rows = current is not null
-                ? new List<AccountRowViewModel> { current }
-                : Accounts.Where(a => a.IsCodex && a.IsQuotaSelected && a.IsVisible).ToList();
-        }
+        List<AccountRowViewModel> rows = current is not null ? [current] : Accounts.Where(a => a.IsCodex).ToList();
 
         if (rows.Count == 0)
         {
@@ -1214,117 +991,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
 
         _services.Log.Info("自动刷新：查询 " + rows.Count + " 个账号。");
         await RunQuotaAsync(rows);
-
-        if (autoSwitch && current is not null)
-        {
-            await EvaluateAutoSwitchAsync();
-        }
-
-        UpdateAutoRefreshInterval();
     }
-
-    /// <summary>
-    /// Switches away from the active account as either window reaches its reserve (5h 5%, weekly 2%),
-    /// so a long task keeps going instead of dying mid-stream. The trigger is predictive: at the
-    /// measured burn rate it fires one poll interval plus the switch latency early, so the account
-    /// drains down to the buffer exactly as the new one goes live rather than past it. A spent window
-    /// bypasses the cooldown; otherwise the switcher waits out <see cref="AutoSwitchCooldown"/>.
-    /// </summary>
-    private async Task EvaluateAutoSwitchAsync()
-    {
-        if (IsBusy) { return; }
-        _allExhausted = false;
-        var current = Accounts.FirstOrDefault(a => a.IsCurrent);
-        if (current is null
-            || !_quotaCache.TryGetValue(current.Key, out var curCache)
-            || curCache.Result.Usage is null)
-        {
-            return; // No usable data for the current account — do not switch blindly.
-        }
-
-        var cur = ToCandidate(current, curCache.Result);
-        var burn = _burn.BurnPerMinute(current.Key);
-        var lead = AutoPollScheduler.SwitchLead(AdaptiveInterval(cur));
-        if (!AutoSwitchPolicy.ShouldSwitch(cur, burn, lead)) { return; }
-
-        if (!AutoSwitchPolicy.IsExhausted(cur)
-            && _lastAutoSwitch is not null
-            && DateTime.UtcNow - _lastAutoSwitch.Value < AutoSwitchCooldown)
-        {
-            StatusText = "自动切换：刚切换过，稍后再判断。";
-            return;
-        }
-
-        // An account that another program (not the selected target) currently uses is never picked automatically:
-        // both programs would share one refresh token. Only a manual switch may ask the user about that.
-        IReadOnlySet<string> usedElsewhere;
-        try { usedElsewhere = await Task.Run(() => _services.GetIdsUsedByOtherTargetsAsync()).ConfigureAwait(true); }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _services.Log.Warn("自动切换：无法确认其它程序在用哪些账号，已不切换：" + _services.Secrets.Redact(ex.Message));
-            return;
-        }
-
-        var others = Accounts
-            .Where(a => a.IsCodex && !a.IsCurrent && !usedElsewhere.Contains(a.Row.CredentialId) && _quotaCache.TryGetValue(a.Key, out var c) && c.Result.Usage is not null)
-            .Select(a => ToCandidate(a, _quotaCache[a.Key].Result))
-            .ToList();
-
-        var target = AutoSwitchSelector.Select(others, cur.Team);
-        if (target is null)
-        {
-            _allExhausted = true;
-            _services.Log.Info("自动切换：其它账号也没有可用额度，保持当前账号，恢复按设置间隔查询。");
-            StatusText = "自动切换：其它账号也没有可用额度，保持当前账号。";
-            return;
-        }
-
-        var targetRow = Accounts.FirstOrDefault(a => a.Key == target.Key);
-        if (targetRow is null) { return; }
-
-        _lastAutoSwitch = DateTime.UtcNow;
-        _services.Log.Info("自动切换：当前账号即将触及预留线（5h " + Fmt(cur.FiveHourRemaining) + "% / 周 " + Fmt(cur.WeeklyRemaining) + "%），切到 " + targetRow.Title + "。");
-        await SwitchCoreAsync(targetRow, interactive: false);
-    }
-
-    /// <summary>
-    /// Poll the active account on an adaptive cadence: an idle account keeps the configured
-    /// interval, a fast-burning one is polled more often so the reserve is noticed in time.
-    /// </summary>
-    private void UpdateAutoRefreshInterval()
-    {
-        var normal = TimeSpan.FromMinutes(Math.Max(1, _services.Settings.AutoRefreshMinutes));
-        var interval = normal;
-
-        var current = Accounts.FirstOrDefault(a => a.IsCurrent);
-        if (_services.Settings.AutoSwitchAccount
-            && !_allExhausted
-            && current is not null
-            && _quotaCache.TryGetValue(current.Key, out var cache)
-            && cache.Result.Usage is not null)
-        {
-            var cur = ToCandidate(current, cache.Result);
-            interval = AdaptiveInterval(cur);
-        }
-
-        if (_autoRefreshTimer.Interval != interval) { _autoRefreshTimer.Interval = interval; }
-    }
-
-    /// <summary>Poll interval for the active account at its current burn rate.</summary>
-    private TimeSpan AdaptiveInterval(AutoSwitchCandidate current)
-    {
-        var normal = TimeSpan.FromMinutes(Math.Max(1, _services.Settings.AutoRefreshMinutes));
-        return AutoPollScheduler.NextInterval(
-            AutoSwitchPolicy.Remaining(current),
-            AutoSwitchPolicy.Reserve(current),
-            _burn.BurnPerMinute(current.Key),
-            normal);
-    }
-
-    private static AutoSwitchCandidate ToCandidate(AccountRowViewModel row, AccountQuotaResult result)
-        => new(row.Key, row.Title, result.Usage ?? new QuotaUsage(), row.TeamKey);
-
-    private static string Fmt(double? value) => value?.ToString("0") ?? "—";
 
     // ---- log / settings ----------------------------------------------------
 
@@ -1351,34 +1018,41 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
 
         var result = await _dialogs.ShowSettingsAsync(new SettingsInput
         {
-            DshHome = _services.Settings.DshHome ?? string.Empty,
-            DshProfile = _services.Settings.DshProfile ?? string.Empty,
-            DetectedProfiles = DshHome.ListProfiles(_services.Home.Root),
+            Appearance = _services.Settings.Appearance,
             AutoRefreshMinutes = AutoRefreshMinutes,
-            AutoSwitchAccount = _services.Settings.AutoSwitchAccount,
+            CheckUpdatesCommand = CheckUpdatesCommand,
             CodexHome = _services.Settings.CodexHome ?? string.Empty,
             OpenCodeCliPath = _services.Settings.OpenCodeCliPath ?? string.Empty,
+            HermesHome = _services.Settings.HermesHome ?? string.Empty,
             WebDavUrl = _services.Settings.WebDavUrl ?? string.Empty,
             WebDavUsername = _services.Settings.WebDavUsername ?? string.Empty,
             WebDavPasswordStored = _services.HasWebDavPassword,
         });
         if (result is null) { return; }
 
-        _services.Settings.DshHome = string.IsNullOrWhiteSpace(result.DshHome) ? null : result.DshHome.Trim();
-        _services.Settings.DshProfile = string.IsNullOrWhiteSpace(result.DshProfile) ? null : result.DshProfile.Trim();
-        try { _services.ApplyDshLocation(); }
-        catch (ArgumentException)
+        static string? Override(string path) => string.IsNullOrWhiteSpace(path) ? null : path.Trim();
+        var settings = _services.Settings;
+        var codexHome = Override(result.CodexHome);
+        var openCodePath = Override(result.OpenCodeCliPath);
+        var hermesHome = Override(result.HermesHome);
+        bool refreshTarget = SelectedSwitchTarget switch
         {
-            _services.Settings.DshProfile = null;
-            _services.ApplyDshLocation();
-            await _dialogs.ShowWarningAsync("配置档案无效", "配置档案名称不能包含路径分隔符，已改为自动检测。");
+            SwitchTarget.Codex => settings.CodexHome != codexHome,
+            SwitchTarget.OpenCode => settings.OpenCodeCliPath != openCodePath,
+            SwitchTarget.Hermes => settings.HermesHome != hermesHome,
+            _ => false,
+        };
+        if (refreshTarget && SelectedSwitchTarget == SwitchTarget.Hermes)
+        {
+            if (!await ConfirmDiscardPoolAsync()) { StatusText = "已保留原设置和未写入的改动。"; return; }
+            ResetPoolState();
         }
-
-        UpdateDshStatus();
+        settings.Appearance = result.Appearance;
+        App.ApplyAppearance(settings.Appearance);
         if (result.AutoRefreshMinutes > 0) { AutoRefreshMinutes = result.AutoRefreshMinutes; }
-        _services.Settings.AutoSwitchAccount = result.AutoSwitchAccount;
-        _services.Settings.CodexHome = string.IsNullOrWhiteSpace(result.CodexHome) ? null : result.CodexHome.Trim();
-        _services.Settings.OpenCodeCliPath = string.IsNullOrWhiteSpace(result.OpenCodeCliPath) ? null : result.OpenCodeCliPath.Trim();
+        settings.CodexHome = codexHome;
+        settings.OpenCodeCliPath = openCodePath;
+        settings.HermesHome = hermesHome;
         _services.ApplyOpenCodeCliPath();
 
         _services.Settings.WebDavUrl = string.IsNullOrWhiteSpace(result.WebDavUrl) ? null : result.WebDavUrl.Trim();
@@ -1386,6 +1060,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         _services.SetWebDavPassword(result.WebDavPassword);
 
         PersistSettings();
+        if (refreshTarget) { await ReloadAccountsAsync(); }
         StatusText = "设置已保存。";
 
         // Sync buttons in the settings dialog run once the settings are saved.
@@ -1393,16 +1068,4 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         else if (result.Action == SettingsAction.Download) { await SyncDownloadAsync(); }
     }
 
-    private sealed class NoopRowActions : IRowActions
-    {
-        public Task SwitchAsync(AccountRowViewModel row) => Task.CompletedTask;
-
-        public Task RefreshAsync(AccountRowViewModel row) => Task.CompletedTask;
-
-        public Task ResetAsync(AccountRowViewModel row) => Task.CompletedTask;
-
-        public Task DeleteAsync(AccountRowViewModel row) => Task.CompletedTask;
-
-        public Task ConfigureAsync(AccountRowViewModel row) => Task.CompletedTask;
-    }
 }

@@ -38,17 +38,21 @@ public sealed class DshBackend : IAccountBackend
     private volatile DshHome _home;
 
     public DshBackend(DshHome home, AccountVault vault, SecretRegistry secrets, SubscriptionStore? mirror = null,
-        AppLog? log = null, IProviderRuntimeVerifier? verifier = null)
+        AppLog? log = null, IProviderRuntimeVerifier? verifier = null, bool localOnly = false)
     {
         _home = home ?? throw new ArgumentNullException(nameof(home));
         _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
         _mirror = mirror;
         _log = log;
+        LocalOnly = localOnly;
         _verifier = verifier ?? new DshRuntimeVerifier();
     }
 
     public DshHome Home => _home;
+
+    /// <summary>Only store local API providers and vault accounts; there is no dsh client attached.</summary>
+    public bool LocalOnly { get; }
 
     /// <summary>
     /// When set, enabling the built-in Codex route also merges the Codex (and API) routes into dsh's sub-agent model
@@ -70,7 +74,7 @@ public sealed class DshBackend : IAccountBackend
     /// </summary>
     public Func<JsonObject, CancellationToken, Task>? TargetRefresher { get; set; }
 
-    public bool FirstAccountBecomesCurrent => SelectedTarget() == SwitchTarget.Dsh;
+    public bool FirstAccountBecomesCurrent => !LocalOnly && SelectedTarget() == SwitchTarget.Dsh;
 
     /// <summary>Points the backend at another DSH home / profile (Settings).</summary>
     public void SetHome(DshHome home) => _home = home ?? throw new ArgumentNullException(nameof(home));
@@ -87,7 +91,7 @@ public sealed class DshBackend : IAccountBackend
             var home = Home;
             var doc = LoadCredentials(home);
             var records = _vault.Load().ToList();
-            var grant = doc.GetGrantPayload(CodexGrantKey) as JsonObject;
+            var grant = LocalOnly ? null : doc.GetGrantPayload(CodexGrantKey) as JsonObject;
             var activeIndex = VaultCredentialMapper.FindActive(records, grant);
             if (activeIndex < 0 && grant is not null)
             {
@@ -249,7 +253,11 @@ public sealed class DshBackend : IAccountBackend
             var record = VaultCredentialMapper.ToRecord(id, label, value, null);
             _vault.Upsert(record);
 
-            if (SelectedTarget() == SwitchTarget.Dsh)
+            if (LocalOnly)
+            {
+                RefreshTarget(record);
+            }
+            else if (FirstAccountBecomesCurrent)
             {
                 if (activate || NoCurrentGrant())
                 {
@@ -290,6 +298,12 @@ public sealed class DshBackend : IAccountBackend
             if (credentialId.StartsWith(ApiCredentialPrefix, StringComparison.Ordinal))
             {
                 throw new DshException("API 供应商的 Key 请随供应商一起删除。");
+            }
+
+            if (LocalOnly)
+            {
+                _vault.Remove(credentialId);
+                return Task.FromResult(0);
             }
 
             var home = Home;
@@ -702,7 +716,7 @@ public sealed class DshBackend : IAccountBackend
 
         if (string.Equals(providerId, ProviderViewMapper.CodexRouteId, StringComparison.Ordinal))
         {
-            throw new DshException("openai-codex 是 dsh 内置的 Codex 路由，本工具不会修改它。");
+            throw new DshException("openai-codex 是内置的 Codex 路由，本工具不会修改它。");
         }
     }
 
@@ -743,17 +757,17 @@ public sealed class DshBackend : IAccountBackend
     private static CredentialsDocument LoadCredentials(DshHome home)
     {
         try { return CredentialsDocument.Load(home.CredentialsPath); }
-        catch (DshFormatException ex) { throw new DshException("无法读取 dsh 凭据文件（" + ex.Message + "）；为避免覆盖，未做任何修改。", ex); }
-        catch (IOException ex) { throw new DshException("无法读取 dsh 凭据文件：" + ex.Message, ex); }
-        catch (UnauthorizedAccessException ex) { throw new DshException("没有权限读取 dsh 凭据文件：" + ex.Message, ex); }
+        catch (DshFormatException ex) { throw new DshException("无法读取本地凭据文件（" + ex.Message + "）；为避免覆盖，未做任何修改。", ex); }
+        catch (IOException ex) { throw new DshException("无法读取本地凭据文件：" + ex.Message, ex); }
+        catch (UnauthorizedAccessException ex) { throw new DshException("没有权限读取本地凭据文件：" + ex.Message, ex); }
     }
 
     private static ProfilePatchDocument LoadPatch(DshHome home)
     {
         try { return ProfilePatchDocument.Load(home.PatchPath); }
-        catch (DshFormatException ex) { throw new DshException("无法读取 dsh 配置文件（" + ex.Message + "）；为避免覆盖，未做任何修改。", ex); }
-        catch (IOException ex) { throw new DshException("无法读取 dsh 配置文件：" + ex.Message, ex); }
-        catch (UnauthorizedAccessException ex) { throw new DshException("没有权限读取 dsh 配置文件：" + ex.Message, ex); }
+        catch (DshFormatException ex) { throw new DshException("无法读取本地配置文件（" + ex.Message + "）；为避免覆盖，未做任何修改。", ex); }
+        catch (IOException ex) { throw new DshException("无法读取本地配置文件：" + ex.Message, ex); }
+        catch (UnauthorizedAccessException ex) { throw new DshException("没有权限读取本地配置文件：" + ex.Message, ex); }
     }
 
     private static Task<T> RunAsync<T>(Func<Task<T>> work, CancellationToken ct)
@@ -766,15 +780,15 @@ public sealed class DshBackend : IAccountBackend
             }
             catch (DshLockTimeoutException ex)
             {
-                throw new DshException("dsh 的文件正被其他程序占用（等待写锁超时）；未做任何修改，请稍后重试。", ex);
+                throw new DshException("本地文件正被其他程序占用（等待写锁超时）；未做任何修改，请稍后重试。", ex);
             }
             catch (DshFormatException ex)
             {
-                throw new DshException("dsh 的文件格式不符合预期（" + ex.Message + "）；为避免损坏，未做任何修改。", ex);
+                throw new DshException("本地文件格式不符合预期（" + ex.Message + "）；为避免损坏，未做任何修改。", ex);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw new DshException("读写 dsh 文件失败：" + ex.Message, ex);
+                throw new DshException("读写本地文件失败：" + ex.Message, ex);
             }
         }, ct);
 }

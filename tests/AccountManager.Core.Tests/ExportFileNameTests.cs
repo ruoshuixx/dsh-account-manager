@@ -10,11 +10,11 @@ namespace AccountManager.Core.Tests;
 public class ExportFileNameTests
 {
     [Fact]
-    public void NameIsDshUnderscoreDateUnderscoreTimeJson()
+    public void DefaultNameUsesTheAimgPrefixAndTimestamp()
     {
         var name = ExportService.GetExportFileName(new DateTime(2026, 10, 12, 21, 5, 9));
 
-        Assert.Equal("dsh_2026-10-12_21-05-09.json", name);
+        Assert.Equal("aimg_2026-10-12_21-05-09.json", name);
     }
 
     [Fact]

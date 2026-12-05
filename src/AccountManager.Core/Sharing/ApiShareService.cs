@@ -143,7 +143,7 @@ public sealed class ApiShareService
                 if (node is not JsonObject view || !keyed.Contains(id)) { continue; }
                 if (ApiLabels.LabelView(id, view) is not { } labeled) { continue; }
                 await _dsh.WriteApiProviderAsync(id, labeled, null, ct).ConfigureAwait(false);
-                _log?.Info("已给 dsh 的 API 加上标记：" + ProviderViewMapper.ReadString(labeled, "name"));
+                _log?.Info("已给本地 API 加上标记：" + ProviderViewMapper.ReadString(labeled, "name"));
                 changed = true;
             }
         }
@@ -160,7 +160,7 @@ public sealed class ApiShareService
             var notes = new List<string>();
             var changed = false;
             try { changed |= await LabelDshAsync(ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { notes.Add("未能给 dsh 里的 API 加上标记：" + _secrets.Redact(ex.Message)); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { notes.Add("未能给本地 API 加上标记：" + _secrets.Redact(ex.Message)); }
 
             var apis = await ReadDshAsync(ct).ConfigureAwait(false);
             foreach (var api in apis) { _secrets.RegisterValue(api.Key); }
@@ -226,7 +226,6 @@ public sealed class ApiShareService
         foreach (var api in apis) _secrets.RegisterValue(api.Key);
         switch (target)
         {
-            case Accounts.SwitchTarget.Dsh: return;
             case Accounts.SwitchTarget.Codex:
                 if (!_codex.Available || apis.Any(a => !a.UsesResponses || a.Models.Count == 0 || !CodexApiConfig.CanUse(a.Id))) throw new DshException("Codex 未安装，或所选 API 不支持：需要 Responses 协议和可用模型");
                 var state = _codex.LoadState(); _codex.Update(t => CodexApiConfig.Migrate(t, ids.ToHashSet(), apis, state, merge:true)); _codex.SaveState(state); break;
@@ -237,6 +236,7 @@ public sealed class ApiShareService
             case Accounts.SwitchTarget.Omp:
                 if (_omp == null || !_omp.Available) throw new DshException("未找到 OMP");
                 _omp.Sync(apis, ids.Select(id => "dsh-managed-"+id).Intersect(ownedOmp).ToList()); break;
+            default: throw new ArgumentOutOfRangeException(nameof(target));
         }
     }
 

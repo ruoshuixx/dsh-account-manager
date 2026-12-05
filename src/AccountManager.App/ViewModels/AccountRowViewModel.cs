@@ -1,8 +1,9 @@
 using System.Windows.Input;
 using AccountManager.Core.Accounts;
+using AccountManager.Core.Dsh;
 using AccountManager.Core.Models;
 using AccountManager.Core.Quota;
-using Avalonia.Media;
+using AccountManager.Core.Sharing;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -56,29 +57,19 @@ public sealed class QuotaCellViewModel
             var tip = text;
             if (!string.IsNullOrWhiteSpace(result.Message)) { tip += Environment.NewLine + result.Message; }
             if (result.Usage?.ResetCreditsAvailable is { } creditsNote) { tip += Environment.NewLine + "重置次数：" + creditsNote; }
-            tip += Environment.NewLine + "上次查询：" + result.CheckedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+            tip += Environment.NewLine + "查询（北京时间）：" + QuotaService.FormatBeijing(result.CheckedAt);
             return Note(text, tip);
         }
 
-        var resetAbsolute = reset?.ToLocalTime().ToString("MM-dd HH:mm") ?? string.Empty;
-        var countdown = QuotaService.FormatDuration(reset);
-        var resetText = string.IsNullOrWhiteSpace(countdown)
-            ? (string.IsNullOrWhiteSpace(resetAbsolute) ? "重置未知" : resetAbsolute)
-            : (string.IsNullOrWhiteSpace(resetAbsolute) ? countdown : countdown + " · " + resetAbsolute);
+        var resetText = QuotaService.FormatResetShort(reset, DateTimeOffset.UtcNow);
         var usedRound = (int)Math.Round(Math.Clamp(used!.Value, 0, 100));
         var remainRound = (int)Math.Round(remaining.Value);
         var parts = new List<string> { "已用 " + usedRound + "%", "剩余 " + remainRound + "%" };
-        if (!string.IsNullOrWhiteSpace(resetAbsolute))
-        {
-            var line = "重置 " + resetAbsolute;
-            if (!string.IsNullOrWhiteSpace(countdown)) { line += "（" + countdown + "）"; }
-            parts.Add(line);
-        }
-        else { parts.Add("重置未知"); }
+        parts.Add(reset is { } time ? "重置（北京时间）：" + QuotaService.FormatBeijing(time) : "重置未知");
 
         if (result.Usage?.ResetCreditsAvailable is { } credits) { parts.Add("重置次数 " + credits); }
 
-        parts.Add("查询 " + result.CheckedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"));
+        parts.Add("查询（北京时间）：" + QuotaService.FormatBeijing(result.CheckedAt));
 
         return new QuotaCellViewModel
         {
@@ -135,34 +126,31 @@ public interface IRowActions
 
     Task ConfigureAsync(AccountRowViewModel row);
 
-    /// <summary>The program a switch writes to; API rows can be switched only for Codex (one provider at a time).</summary>
-    SwitchTarget SelectedSwitchTarget => SwitchTarget.Dsh;
+    Task ExportRowAsync(AccountRowViewModel row);
+
+    Task WriteApiAsync(AccountRowViewModel row);
+
+    /// <summary>The program selected for account switching or writing an API.</summary>
+    SwitchTarget SelectedSwitchTarget => SwitchTarget.Codex;
 }
 
 /// <summary>One account row bound to the list.</summary>
 public sealed partial class AccountRowViewModel : ObservableObject
 {
     private readonly IRowActions _actions;
+    private int _teamColor;
+    private string _teamLetter = "";
 
     public AccountRowViewModel(AccountRow row, IRowActions actions)
     {
         Row = row;
         _actions = actions;
+        _teamColor = StableIndex(TeamKeyOf(row)) % TeamTones.Length;
         Quota5h = QuotaCellViewModel.Note("未查询");
         QuotaWk = QuotaCellViewModel.Note("未查询");
         StateText = AccountStateText(row.StatusCode);
 
-        var palette = PickPalette(row);
-        PlanBackground = new SolidColorBrush(palette.Bg);
-        PlanForeground = new SolidColorBrush(palette.Fg);
-
         RefreshSubscriptionClock();
-
-        if (row.Kind == AccountKind.Codex)
-        {
-            ResetCreditsText = "重置";
-            ResetCreditsTooltip = "点击查询并使用一张 Codex 重置券（会先弹出到期明细并确认）。";
-        }
     }
 
     /// <summary>Subscription info: remaining time (天/小时/分), or "—" when the source has no expiry.</summary>
@@ -170,7 +158,6 @@ public sealed partial class AccountRowViewModel : ObservableObject
     private string _subscriptionDaysText = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PlanTooltip))]
     private string _subscriptionTooltip = string.Empty;
 
     /// <summary>
@@ -212,41 +199,55 @@ public sealed partial class AccountRowViewModel : ObservableObject
 
     public bool IsApi => Row.Kind == AccountKind.Api;
 
-    public bool IsCurrent => (IsCodex || IsApi) && Row.TargetCurrent;
+    public bool IsCurrent => _actions.SelectedSwitchTarget.SupportsAccountSwitch() && Row.TargetCurrent;
 
-    /// <summary>Codex accounts always; an API only while Codex is the target (dsh and OpenCode can use every API at once).</summary>
-    public bool CanSwitch => (IsCodex && _actions.SelectedSwitchTarget != SwitchTarget.Omp) || (IsApi && _actions.SelectedSwitchTarget == SwitchTarget.Codex);
+    public bool CanSwitch => IsCodex && _actions.SelectedSwitchTarget.SupportsAccountSwitch();
 
-    public string SwitchText => IsApi ? "切换" : "切号";
+    public bool ShowWriteApi => IsApi;
 
-    public string SwitchTip => IsApi
-        ? "让 Codex 改用这个 API（Codex 一次只能用一个）；切回任一 ChatGPT 账号即恢复账号登录"
-        : "把该账号切给当前选中的目标（dsh / Codex / OpenCode）";
-
-    public void NotifySwitchTargetChanged() => OnPropertyChanged(nameof(CanSwitch));
-
-    public string Title => string.IsNullOrWhiteSpace(Row.Label)
-        ? (string.IsNullOrWhiteSpace(Row.Identity) ? Row.Key : Row.Identity)
-        : Row.Label;
-
-    /// <summary>Second line: nothing for Codex (workspace id is not shown), safe provider id for API.</summary>
-    public string Subtitle => IsCodex ? string.Empty : Row.Provider;
-
-    public bool HasSubtitle => !string.IsNullOrWhiteSpace(Subtitle);
-
-    public string ProviderDetail
+    private bool _isApiWritten;
+    public bool IsApiWritten
     {
-        get
+        get => _isApiWritten;
+        internal set
         {
-            if (IsCodex) { return Row.CredentialId; }
-            var parts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(Row.BaseUrl)) { parts.Add(Row.BaseUrl); }
-            if (Row.Models.Count > 0) { parts.Add(Row.Models.Count + " 个模型"); }
-            return parts.Count == 0 ? "—" : string.Join(" · ", parts);
+            if (SetProperty(ref _isApiWritten, value)) OnPropertyChanged(nameof(WriteApiTip));
         }
     }
 
-    public string PlanText => PlanNames.Display(Row.Plan);
+    public string WriteApiTip => IsApiWritten
+        ? $"已写入 {_actions.SelectedSwitchTarget.Display()}，点击重新同步" : $"写入 {_actions.SelectedSwitchTarget.Display()}";
+
+    public bool CanWriteApi => ShowWriteApi && Row.CredentialId.Length > 0
+        && (_actions.SelectedSwitchTarget switch
+        {
+            SwitchTarget.Codex => CodexApiConfig.CanUse(Row.Provider) && OpenAiApiProtocol.UsesResponses(Row.Definition?.Package) && Row.ModelIds.Count > 0,
+            SwitchTarget.Hermes => Row.ModelIds.Count > 0,
+            _ => true,
+        });
+
+    public string SwitchTip => "把该账号切给当前选中的目标";
+
+    public void NotifySwitchTargetChanged()
+    {
+        OnPropertyChanged(nameof(CanSwitch));
+        OnPropertyChanged(nameof(IsCurrent));
+        OnPropertyChanged(nameof(ShowWriteApi));
+        OnPropertyChanged(nameof(CanWriteApi));
+        OnPropertyChanged(nameof(WriteApiTip));
+    }
+
+    public string Title => IsCodex && !string.IsNullOrWhiteSpace(Row.Email) ? Row.Email
+        : !string.IsNullOrWhiteSpace(Row.Label) ? Row.Label : string.IsNullOrWhiteSpace(Row.Identity) ? Row.Key : Row.Identity;
+
+    public string Subtitle => IsApi ? Row.Provider : string.Empty;
+
+    public string ProviderDetail => IsCodex ? Row.CredentialId : $"{Row.BaseUrl} · {Row.ModelIds.Count} 个模型";
+
+    private string Plan => PlanNames.Display(Row.Plan);
+    public bool IsTeamPlan => Plan is "Team" or "TeamPro";
+    public string WorkspaceText => IsApi ? "API" : IsTeamPlan ? "团队 " + (_teamLetter.Length > 0 ? _teamLetter : Row.Workspace) : "个人";
+    public string PlanText => IsTeamPlan && _teamLetter.Length > 0 ? $"{Plan} {_teamLetter}" : Plan;
 
     /// <summary>Applies a usage-API plan without changing the workspace-based badge colour.</summary>
     public void ApplyLivePlan(string plan, DateTimeOffset observedAt)
@@ -258,35 +259,51 @@ public sealed partial class AccountRowViewModel : ObservableObject
         Row.Plan = plan.Trim();
         OnPropertyChanged(nameof(PlanText));
         OnPropertyChanged(nameof(PlanTooltip));
+        OnPropertyChanged(nameof(WorkspaceText));
+        OnPropertyChanged(nameof(PlanTone));
     }
 
-    /// <summary>Raw plan type on hover when the badge shows a short name.</summary>
-    public string PlanTooltip => PlanText == (Row.Plan ?? string.Empty).Trim() || string.IsNullOrWhiteSpace(Row.Plan)
-        ? SubscriptionTooltip
-        : "套餐：" + Row.Plan!.Trim() + Environment.NewLine + SubscriptionTooltip;
+    public string PlanTooltip => IsTeamPlan
+        ? $"ChatGPT Business（原 Team）{(Plan == "TeamPro" ? "高级" : "标准")}席位 · 团队 {_teamLetter}：{Row.Workspace}"
+        : $"个人 {Plan}";
 
-    /// <summary>Team-plan badge colour: same ChatGPT account/workspace id → same colour.</summary>
-    public IBrush PlanBackground { get; }
+    public string PlanTone => IsTeamPlan ? TeamTones[_teamColor] : "Personal";
 
-    public IBrush PlanForeground { get; }
-
-    // 8 dark-friendly (background, foreground) chip pairs; index is a stable hash of the team id.
-    private static readonly (Color Bg, Color Fg)[] TeamPalette =
+    // Resolve hash collisions in stable workspace order, independent of pool rank and current account.
+    internal static void AssignTeamColors(IEnumerable<AccountRowViewModel> accounts)
     {
-        (Color.Parse("#2A2450"), Color.Parse("#B9A6FF")),
-        (Color.Parse("#16304A"), Color.Parse("#6FB6FF")),
-        (Color.Parse("#12383A"), Color.Parse("#5FD6C8")),
-        (Color.Parse("#143A26"), Color.Parse("#5FD08A")),
-        (Color.Parse("#3A2E12"), Color.Parse("#E7B65C")),
-        (Color.Parse("#3A1E2A"), Color.Parse("#F08BA6")),
-        (Color.Parse("#202A56"), Color.Parse("#8FA0FF")),
-        (Color.Parse("#28380F"), Color.Parse("#A9D65C")),
-    };
+        var teams = accounts.Where(r => r.IsTeamPlan).GroupBy(r => TeamKeyOf(r.Row), StringComparer.Ordinal)
+            .OrderBy(group => group.Key, StringComparer.Ordinal);
+        var used = 0;
+        var letter = 0;
+        foreach (var team in teams)
+        {
+            // Short Greek label per team (α, β, γ …) instead of the long workspace name; same order every start.
+            var name = letter < TeamLetters.Length ? TeamLetters[letter].ToString() : "#" + (letter + 1);
+            letter++;
+            foreach (var row in team)
+            {
+                if (row._teamLetter == name) { continue; }
+                row._teamLetter = name;
+                row.OnPropertyChanged(nameof(PlanText));
+                row.OnPropertyChanged(nameof(PlanTooltip));
+                row.OnPropertyChanged(nameof(WorkspaceText));
+            }
+            var index = StableIndex(team.Key) % TeamTones.Length;
+            while ((used & (1 << index)) != 0) { index = (index + 1) % TeamTones.Length; }
+            used |= 1 << index;
+            if (used == (1 << TeamTones.Length) - 1) { used = 0; }
+            foreach (var row in team)
+            {
+                if (row._teamColor == index) { continue; }
+                row._teamColor = index;
+                row.OnPropertyChanged(nameof(PlanTone));
+            }
+        }
+    }
 
-    private static readonly (Color Bg, Color Fg) ApiPalette = (Color.Parse("#252B47"), Color.Parse("#9AA6FF"));
-
-    private static (Color Bg, Color Fg) PickPalette(AccountRow row)
-        => row.Kind == AccountKind.Api ? ApiPalette : TeamPalette[StableIndex(TeamKeyOf(row)) % TeamPalette.Length];
+    private const string TeamLetters = "αβγδεζηθικλμνξοπρστυφχψω";
+    private static readonly string[] TeamTones = ["Blue", "Purple", "Teal", "Orange", "Pink"];
 
     /// <summary>The workspace identity used for team colour: account id, else workspace, else key.</summary>
     private static string TeamKeyOf(AccountRow row)
@@ -296,9 +313,6 @@ public sealed partial class AccountRowViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(key)) { key = row.Key; }
         return key ?? string.Empty;
     }
-
-    /// <summary>Workspace/team identity, used to prefer a switch inside the same organisation.</summary>
-    public string TeamKey => TeamKeyOf(Row);
 
     private static int StableIndex(string key)
     {
@@ -319,6 +333,14 @@ public sealed partial class AccountRowViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _isImportSelected;
+
+    [ObservableProperty]
+    private bool _isRefreshing;
+
+    partial void OnIsQuotaSelectedChanged(bool value)
+    {
+        if (_actions is MainWindowViewModel owner) { owner.NotifySelectionChanged(); }
+    }
 
     [ObservableProperty]
     private bool _isVisible = true;
@@ -358,6 +380,12 @@ public sealed partial class AccountRowViewModel : ObservableObject
 
     [RelayCommand]
     private Task Switch() => CanSwitch ? _actions.SwitchAsync(this) : Task.CompletedTask;
+
+    [RelayCommand]
+    private Task WriteApi() => CanWriteApi ? _actions.WriteApiAsync(this) : Task.CompletedTask;
+
+    [RelayCommand]
+    private Task ExportRow() => _actions.ExportRowAsync(this);
 
     [RelayCommand]
     private Task Refresh() => IsCodex ? _actions.RefreshAsync(this) : Task.CompletedTask;

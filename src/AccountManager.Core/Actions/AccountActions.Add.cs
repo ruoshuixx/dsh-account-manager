@@ -78,7 +78,8 @@ public sealed partial class AccountActions
         foreach (var model in models) { catalog[model] = ModelVariantBuilder.NewModelEntry(model, useResponses, url); }
         var withTwins = ApiFastTwins.Apply(catalog, null, url, useResponses, fast ? FastTwinMode.Create : FastTwinMode.Remove);
         var fastNote = string.Empty;
-        if (ApiFastTwins.FindTwins(withTwins, url, useResponses).Count > 0)
+        if (LocalOnly) { catalog = withTwins; }
+        else if (ApiFastTwins.FindTwins(withTwins, url, useResponses).Count > 0)
         {
             var ensured = EnsureFastComponent(credentials);
             fastNote = ensured.Note;
@@ -110,7 +111,7 @@ public sealed partial class AccountActions
         }
 
         _log.Info("已添加 API 供应商：" + providerId);
-        return Added(AccountKind.Api, credentialId, providerId, name, backup, true, ConfigReloadWarning, fastNote: fastNote);
+        return Added(AccountKind.Api, credentialId, providerId, name, backup, true, SaveWarning, fastNote: fastNote);
     }
 
     public async Task<CodexAddPreview> PreviewCodexAuthorizationAsync(JsonObject account, CancellationToken ct = default)

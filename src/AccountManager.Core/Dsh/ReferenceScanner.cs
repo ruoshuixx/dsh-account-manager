@@ -85,7 +85,7 @@ public sealed class ReferenceScanner
         }
         else
         {
-            note = "没有找到可运行的 dsh，只检查了用户配置（cordis.patch.yml）；可能有未检查到的引用。";
+            note = "只检查了用户配置（cordis.patch.yml）；可能有未检查到的引用。";
         }
 
         foreach (var r in references) { r.Dangling = !known.Contains(r.Provider) && (!uncertain || oursKnown?.Contains(r.Provider) == true); }

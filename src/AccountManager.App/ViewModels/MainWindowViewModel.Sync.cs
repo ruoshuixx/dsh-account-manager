@@ -52,8 +52,7 @@ public sealed partial class MainWindowViewModel
         string? directory = null;
         try
         {
-            directory = Path.Combine(Path.GetTempPath(), "DshAccountManager-sync-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
+            directory = Directory.CreateTempSubdirectory("aimg-sync-").FullName;
             var file = Path.Combine(directory, fileName);
 
             var result = await Task.Run(() => _services.ExportAsync(ids, file)).ConfigureAwait(true);
@@ -119,13 +118,12 @@ public sealed partial class MainWindowViewModel
                 return;
             }
 
-            directory = Path.Combine(Path.GetTempPath(), "DshAccountManager-sync-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
-            var file = Path.Combine(directory, "dsh-download.json");
+            directory = Directory.CreateTempSubdirectory("aimg-sync-").FullName;
+            var file = Path.Combine(directory, "aimg-download.json");
             await File.WriteAllBytesAsync(file, bytes).ConfigureAwait(true);
 
             var preview = await Task.Run(() => _services.PreviewAsync(file)).ConfigureAwait(true);
-            _pendingImport = preview; _localImport = false; _importTarget = null;
+            _pendingImport = preview; _importTarget = null;
             ImportRows.Clear();
             foreach (var item in preview.Rows) { ImportRows.Add(PreviewToRow(item)); }
             LoadImportPlan(preview);

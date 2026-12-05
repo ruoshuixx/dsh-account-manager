@@ -35,7 +35,7 @@
         </StackPanel>
         <TextBlock Text="Chat Completions 调用 /chat/completions，Responses 调用 /responses；URL 填基础地址，不要追加接口路径。"
                    Classes="subtitle" TextWrapping="Wrap" />
-        <CheckBox x:Name="FastBox" Content="附带 Fast 模型（优先处理，按更高单价计费）" />
+        <CheckBox x:Name="FastBox" Content="OpenCode Fast（优先处理，按更高单价计费）" />
 
         <TextBlock Text="API 密钥（留空表示保留当前密钥）" FontWeight="SemiBold" />
         <TextBox x:Name="KeyBox" PasswordChar="*" Watermark="sk-..." />

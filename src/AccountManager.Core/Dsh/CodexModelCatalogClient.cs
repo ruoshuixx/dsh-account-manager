@@ -117,11 +117,11 @@ public class CodexModelCatalogClient
     private readonly HttpClient _http;
     private readonly string _userAgent;
 
-    /// <param name="userAgent">Sent as <c>user-agent</c>, e.g. <c>dsh-account-manager/0.1.5</c>.</param>
+    /// <param name="userAgent">Sent as <c>user-agent</c>, e.g. <c>ai-account-manager/0.1.5</c>.</param>
     /// <param name="http">Test seam: a client with a fake handler.</param>
-    public CodexModelCatalogClient(string userAgent = "dsh-account-manager", HttpClient? http = null)
+    public CodexModelCatalogClient(string userAgent = "ai-account-manager", HttpClient? http = null)
     {
-        _userAgent = string.IsNullOrWhiteSpace(userAgent) ? "dsh-account-manager" : userAgent.Trim();
+        _userAgent = string.IsNullOrWhiteSpace(userAgent) ? "ai-account-manager" : userAgent.Trim();
         _http = http ?? SharedClient;
     }
 

@@ -8,7 +8,7 @@
 * 代价：Codex 订阅按官方规则以 **2.5 倍** 速度消耗额度；官方 API 的优先处理按更高单价计费。会话标题等辅助调用用的是你选中的模型，所以同样走 Fast。
 * 0.2.0 起支持官方 API；更新组件后需要完全退出并重新打开 dsh。
 * 实现：dsh 没有“服务档位”设置，所以本插件只包装 dsh 公开导出的 `PiAiAdapter` 类的一个方法（`streamWithSnapshot`）：仅对 `-fast` 请求，改用基础模型，并在发送前给请求体加上 `service_tier`（WebSocket 和 HTTP 两种传输都生效）。没有状态、没有设置、不联网、不读凭据。dsh 里没有这个方法时，插件加载失败并报错，而不是悄悄不生效。
-* 前提：路由里要同时列出基础模型和它的 `-fast` 兄弟（DSH Account Manager 会这样写）。
+* 前提：路由里要同时列出基础模型和它的 `-fast` 兄弟（AI 账号管理 会这样写）。
 * 版本：`engines.dsh` 声明了支持的 dsh 版本范围；不在范围内时 dsh 会跳过本插件（并在启动时打印一行提示）。
 * 手动卸载：删除 `<DSH_HOME>/profiles/<档案>/node_modules/dsh-account-manager-fast/` 文件夹，并从档案 `package.json` 的 `dsh.profile.bundles` 里去掉 `"dsh-account-manager-fast"`，再删掉路由里的 `*-fast` 模型，然后重启 dsh。
 
@@ -20,7 +20,7 @@ Fast mode for DeepSeek Harness (dsh), for Codex subscriptions and the official O
 * Cost: by OpenAI's rules Codex Fast mode uses your included subscription limits at **2.5x**; priority processing on the API is billed at a premium rate. Auxiliary calls such as session titles use the model you selected, so they run Fast too.
 * Since 0.2.0 the official API is supported; restart dsh fully after the component is updated.
 * How: dsh has no service-tier setting, so the plugin wraps one method (`streamWithSnapshot`) of the `PiAiAdapter` class that dsh exports. For `-fast` requests only, the call is made for the base model and the request body gets `service_tier` right before it is sent (WebSocket and HTTP transport alike). No state, no settings, no network access, no credential access. On a dsh without that method the plugin fails to load with an error instead of silently doing nothing.
-* Requirement: the route must list the base model next to its `-fast` twin (DSH Account Manager writes it that way).
+* Requirement: the route must list the base model next to its `-fast` twin (AI Account Manager writes it that way).
 * Versions: `engines.dsh` declares the supported dsh range; outside it dsh skips the plugin and prints one line at start-up.
 * Manual removal: delete `<DSH_HOME>/profiles/<profile>/node_modules/dsh-account-manager-fast/`, remove `"dsh-account-manager-fast"` from `dsh.profile.bundles` in the profile's `package.json`, remove the `*-fast` models from the routes, and restart dsh.
 

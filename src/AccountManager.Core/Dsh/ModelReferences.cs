@@ -90,7 +90,7 @@ public sealed class ReferenceResolution
 public sealed class ReferencesInUseException : DshException
 {
     public ReferencesInUseException(string providerId, IReadOnlyList<ModelReference> references)
-        : base("dsh 的设置仍在引用供应商 " + providerId + "（" + references.Count + " 处）；请先选择如何处理这些引用。")
+        : base("模型设置仍在引用供应商 " + providerId + "（" + references.Count + " 处）；请先选择如何处理这些引用。")
     {
         ProviderId = providerId;
         References = references;

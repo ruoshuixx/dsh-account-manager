@@ -1,29 +1,73 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:AccountManager.App.ViewModels"
-        xmlns:conv="using:AccountManager.App.Converters"
         xmlns:controls="using:AccountManager.App.Controls"
+        xmlns:views="using:AccountManager.App.Views"
         x:Class="AccountManager.App.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="AI 账号管理"
         Icon="avares://DshAccountManager/Assets/app.ico"
-        Width="980" Height="620"
+        Width="860" Height="480" Classes.omp="{Binding SwitchTargetOmp}" Classes.hermes="{Binding SwitchTargetHermes}"
         MinWidth="860" MinHeight="480"
         WindowStartupLocation="CenterScreen">
+
+  <Window.Styles>
+    <Style Selector="Image.logo"><Setter Property="Width" Value="19" /><Setter Property="Height" Value="19" /></Style>
+    <Style Selector="Grid.actions"><Setter Property="Width" Value="118" /></Style>
+    <Style Selector=":is(Window).omp Grid.actions"><Setter Property="Width" Value="176" /></Style>
+    <Style Selector="Button.icon">
+      <Setter Property="Width" Value="25" /><Setter Property="Height" Value="25" />
+      <Setter Property="MinHeight" Value="0" /><Setter Property="MinWidth" Value="0" />
+      <Setter Property="Padding" Value="0" /><Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" /><Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <!-- Reset credits: plain grey count like the day count, so it isn't mistaken for refresh. -->
+    <Style Selector="Button.resetCount">
+      <Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="3,0" /><Setter Property="MinHeight" Value="0" /><Setter Property="MinWidth" Value="0" />
+      <Setter Property="FontSize" Value="11" /><Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.resetCount:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" /><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <!-- Row icon buttons use the secondary text colour, so they stay quiet in the light theme. -->
+    <Style Selector="Button.icon PathIcon"><Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" /></Style>
+    <Style Selector="Button.icon:pointerover PathIcon"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" /></Style>
+    <Style Selector="Button.mini"><Setter Property="Margin" Value="0" /><Setter Property="MinHeight" Value="23" /></Style>
+    <Style Selector="Button.mini.apiWritten">
+      <Setter Property="Background" Value="{DynamicResource ChipAccentBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector="TextBlock.detail"><Setter Property="FontSize" Value="11" /><Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" /></Style>
+    <Style Selector="views|AccountColumns.outside Grid.dim"><Setter Property="Opacity" Value="0.5" /></Style>
+    <Style Selector="views|AccountColumns.outside ContentControl.quota"><Setter Property="Opacity" Value="0.5" /></Style>
+    <Style Selector="views|AccountColumns.dragging"><Setter Property="Opacity" Value="0.45" /></Style>
+    <Style Selector="Border.dropMarker"><Setter Property="IsVisible" Value="False" /></Style>
+    <Style Selector="views|AccountColumns.dropAbove Border.dropMarker"><Setter Property="IsVisible" Value="True" /></Style>
+    <Style Selector="Border.hermesMember"><Setter Property="IsVisible" Value="False" /></Style>
+    <Style Selector=":is(Window).hermes Border.hermesMember.member"><Setter Property="IsVisible" Value="True" /></Style>
+    <Style Selector="ContentControl.quota.refreshing"><Setter Property="Opacity" Value="0.5" /></Style>
+    <Style Selector="TextBlock.warning"><Setter Property="Foreground" Value="{DynamicResource CriticalBrush}" /></Style>
+    <Style Selector="Ellipse.targetDot"><Setter Property="Fill" Value="{DynamicResource TextSecondaryBrush}" /></Style>
+    <Style Selector="CheckBox"><Setter Property="MinHeight" Value="22" /><Setter Property="MinWidth" Value="20" /></Style>
+    <Style Selector="Ellipse.available"><Setter Property="Fill" Value="{DynamicResource SuccessBrush}" /></Style>
+  </Window.Styles>
 
   <Window.Resources>
     <!-- one quota window: exact-width bar + remaining %, or a plain state note -->
     <DataTemplate x:Key="QuotaCellTemplate" x:DataType="vm:QuotaCellViewModel">
       <Grid RowDefinitions="Auto,Auto" VerticalAlignment="Center" ClipToBounds="True" ToolTip.Tip="{Binding Tooltip}">
         <Grid Grid.Row="0" ColumnDefinitions="*,38">
-          <controls:QuotaBar Grid.Column="0"
+          <controls:QuotaBar x:Name="Meter" Grid.Column="0"
                              Height="5"
                              VerticalAlignment="Center"
                              Margin="0,0,6,0"
                              Value="{Binding Percent}"
                              Track="{DynamicResource TrackBrush}"
                              TrackBorder="{DynamicResource TrackBorderBrush}"
-                             Fill="{Binding Level, Converter={x:Static conv:QuotaLevelToBrushConverter.Instance}}"
+                             Level="{Binding Level}"
                              IsVisible="{Binding HasBar}" />
           <TextBlock Grid.Column="1"
                      Text="{Binding Text}"
@@ -32,7 +76,7 @@
                      FontSize="12"
                      FontWeight="SemiBold"
                      IsVisible="{Binding HasBar}"
-                     Foreground="{Binding Level, Converter={x:Static conv:QuotaLevelToBrushConverter.Instance}}" />
+                     Foreground="{Binding #Meter.Fill}" />
           <TextBlock Grid.Column="0" Grid.ColumnSpan="2"
                      Text="{Binding Text}"
                      IsVisible="{Binding !HasBar}"
@@ -66,53 +110,39 @@
     </DataTemplate>
 
     <DataTemplate x:Key="AccountRowTemplate" x:DataType="vm:AccountRowViewModel">
-      <!-- Every cell is clipped to its own column; the identity column is the only flexible one and trims. -->
-      <Grid MinHeight="44"
-            HorizontalAlignment="Stretch"
-            IsVisible="{Binding IsVisible}">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="34" />
-          <ColumnDefinition Width="*" MinWidth="140" />
-          <ColumnDefinition Width="180" />
-          <ColumnDefinition Width="128" />
-          <ColumnDefinition Width="128" />
-          <ColumnDefinition Width="182" />
-        </Grid.ColumnDefinitions>
-
-        <!-- selection: query quota (Codex) and/or export (saved accounts) -->
-        <CheckBox Grid.Column="0"
-                  IsChecked="{Binding IsQuotaSelected}"
-                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                  ToolTip.Tip="勾选后：可查询额度（Codex 行）、可导出（已保存账号）" />
-
-        <!-- account identity -->
-        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,4,10,4" Spacing="1" ClipToBounds="True">
-          <Grid ColumnDefinitions="Auto,*">
-            <StackPanel Orientation="Horizontal">
-              <Border Classes="chip success" IsVisible="{Binding IsCurrent}" Margin="0,0,6,0">
-                <TextBlock Text="当前" />
-              </Border>
-            </StackPanel>
-            <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
-          </Grid>
-          <TextBlock Classes="subtitle" Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding AccountTooltip}" />
-        </StackPanel>
-
-        <!-- subscription info on one line: plan badge | remaining time | reset. The reset button sits in its own
-             right-hand column, so "23小时" vs "9天" never moves it or pushes it to a second line. -->
-        <Grid Grid.Column="2" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center" Margin="0,2,8,2" ClipToBounds="True" ToolTip.Tip="{Binding PlanTooltip}">
-          <Border Classes="chip" Background="{Binding PlanBackground}" Padding="7,1" Margin="0,0,6,0" MaxWidth="80" HorizontalAlignment="Left">
-            <TextBlock Text="{Binding PlanText}" Foreground="{Binding PlanForeground}" FontWeight="SemiBold" FontSize="11" TextTrimming="CharacterEllipsis" />
-          </Border>
-          <TextBlock Grid.Column="1" Text="{Binding SubscriptionDaysText}" Classes="muted" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0" TextTrimming="CharacterEllipsis" IsVisible="{Binding IsCodex}" />
-          <Button Grid.Column="2" Classes="chipAction"
-                  Content="{Binding ResetCreditsText}"
-                  Command="{Binding ResetCommand}"
-                  IsVisible="{Binding IsCodex}"
-                  ToolTip.Tip="{Binding ResetCreditsTooltip}" />
+      <views:AccountColumns MinHeight="41" Background="Transparent" IsVisible="{Binding IsVisible}" Classes.outside="{Binding IsOutsidePool}"
+                            DragDrop.AllowDrop="{Binding ShowPoolRank}">
+        <Border Grid.ColumnSpan="6" Classes="dropMarker" Height="2" VerticalAlignment="Top" Background="{DynamicResource AccentBrush}" />
+        <Border Width="3" HorizontalAlignment="Left" Background="{DynamicResource SuccessBrush}" IsVisible="{Binding IsCurrent}" />
+        <CheckBox IsChecked="{Binding IsQuotaSelected}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="勾选账号或 API" />
+        <Grid Grid.Column="1" Classes="dim" Margin="0,0,6,0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="3">
+            <Border IsVisible="{Binding ShowPoolRank}" Background="Transparent" Padding="2,4" Cursor="Hand"
+                    PointerPressed="OnRankPressed" ToolTip.Tip="拖动调整顺序，也可在更多菜单中上下移动">
+              <StackPanel Orientation="Horizontal" Spacing="3">
+                <TextBlock Text="≡" Classes="muted" VerticalAlignment="Center" />
+                <Border CornerRadius="9" MinWidth="18" Height="18" Background="{DynamicResource ChipAccentBgBrush}">
+                  <TextBlock Text="{Binding PoolRank}" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource AccentHoverBrush}" />
+                </Border>
+              </StackPanel>
+            </Border>
+            <Border Classes="chip success" IsVisible="{Binding IsCurrent}" Margin="0,0,4,0"><TextBlock Text="当前" /></Border>
+          </StackPanel>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
+            <TextBlock Classes="detail" IsVisible="{Binding IsApi}" Text="{Binding ProviderDetail}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ProviderDetail}" />
+          </StackPanel>
         </Grid>
-
-        <ContentControl Grid.Column="3"
+        <StackPanel Grid.Column="2" Classes="dim" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,0,7,0" IsVisible="{Binding IsCodex}" ToolTip.Tip="{Binding PlanTooltip}">
+          <Border Classes="chip plan" Tag="{Binding PlanTone}" MaxWidth="87" Padding="5,1">
+            <TextBlock Text="{Binding PlanText}" FontSize="11" TextTrimming="CharacterEllipsis" />
+          </Border>
+          <TextBlock Classes="detail" Text="{Binding SubscriptionDaysText}" MinWidth="38" VerticalAlignment="Center" />
+          <Button Classes="resetCount" Content="{Binding ResetCreditsText}" Command="{Binding ResetCommand}"
+                  IsVisible="{Binding HasResetCredits}" ToolTip.Tip="{Binding ResetCreditsTooltip}" />
+        </StackPanel>
+        <Border Grid.Column="2" Classes="chip" HorizontalAlignment="Left" VerticalAlignment="Center" IsVisible="{Binding IsApi}"><TextBlock Text="API" /></Border>
+        <ContentControl Grid.Column="3" Classes="quota" Classes.refreshing="{Binding IsRefreshing}" HorizontalContentAlignment="Stretch"
                         Content="{Binding Quota5h}"
                         ContentTemplate="{StaticResource QuotaCellTemplate}"
                         IsVisible="{Binding IsCodex}"
@@ -120,119 +150,173 @@
                         VerticalAlignment="Center" Margin="0,0,10,0" />
         <TextBlock Grid.Column="3" Text="—" Classes="muted" VerticalAlignment="Center" IsVisible="{Binding IsApi}" />
 
-        <ContentControl Grid.Column="4"
+        <ContentControl Grid.Column="4" Classes="quota" Classes.refreshing="{Binding IsRefreshing}" HorizontalContentAlignment="Stretch"
                         Content="{Binding QuotaWk}"
                         ContentTemplate="{StaticResource QuotaCellTemplate}"
                         IsVisible="{Binding IsCodex}"
                         ClipToBounds="True"
                         VerticalAlignment="Center" Margin="0,0,10,0" />
         <TextBlock Grid.Column="4" Text="—" Classes="muted" VerticalAlignment="Center" IsVisible="{Binding IsApi}" />
-
-        <!-- actions -->
-        <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
-          <Button Classes="mini" Command="{Binding SwitchCommand}" IsVisible="{Binding CanSwitch}" ToolTip.Tip="{Binding SwitchTip}">
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <PathIcon Data="{StaticResource IcoSwitch}" />
-              <TextBlock Text="{Binding SwitchText}" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <Button Classes="mini" Command="{Binding RefreshCommand}" IsVisible="{Binding IsCodex}" ToolTip.Tip="只读查询该账号额度">
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <PathIcon Data="{StaticResource IcoRead}" />
-              <TextBlock Text="查询" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <Button Classes="mini" Command="{Binding ConfigureCommand}" IsVisible="{Binding IsApi}" ToolTip.Tip="编辑供应商名称、协议、地址与模型">
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <PathIcon Data="{StaticResource IcoEdit}" />
-              <TextBlock Text="配置" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <Button Classes="mini danger" Command="{Binding DeleteCommand}" ToolTip.Tip="真正删除凭据 / 供应商配置">
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <PathIcon Data="{StaticResource IcoTrash}" />
-              <TextBlock Text="删除" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-        </StackPanel>
-      </Grid>
+        <Grid Grid.Column="5" Classes="actions">
+          <StackPanel Orientation="Horizontal" Spacing="3" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button Classes="icon" Command="{Binding RefreshCommand}" IsVisible="{Binding IsCodex}" ToolTip.Tip="查询额度" AutomationProperties.Name="查询额度">
+              <Grid>
+                <PathIcon Data="{StaticResource IcoRefresh}" IsVisible="{Binding !IsRefreshing}" />
+                <ProgressBar Width="16" Height="3" IsVisible="{Binding IsRefreshing}" IsIndeterminate="True" />
+              </Grid>
+            </Button>
+            <Button Classes="mini" Content="切换" Command="{Binding SwitchCommand}" IsVisible="{Binding CanSwitch}" ToolTip.Tip="{Binding SwitchTip}" />
+            <Button Classes="mini" Classes.apiWritten="{Binding IsApiWritten}" Content="写入" Command="{Binding WriteApiCommand}"
+                    IsVisible="{Binding ShowWriteApi}" IsEnabled="{Binding CanWriteApi}" ToolTip.Tip="{Binding WriteApiTip}" />
+            <Border Classes="chip success hermesMember" Classes.member="{Binding InPool}"><TextBlock Text="在池中" /></Border>
+            <Button Classes="mini" Content="加入" Command="{Binding JoinPoolCommand}" IsVisible="{Binding CanJoinPool}" />
+            <Button Classes="mini" IsVisible="{Binding ShowPoolRank}" Click="OnEditRule" ToolTip.Tip="修改保留和回切规则">
+              <TextBlock Text="{Binding PoolRuleText, StringFormat='{}{0} ✎'}" MaxWidth="108" TextTrimming="CharacterEllipsis" />
+            </Button>
+            <Button Classes="icon" Command="{Binding ConfigureCommand}" IsVisible="{Binding IsApi}" ToolTip.Tip="配置 API" AutomationProperties.Name="配置 API"><PathIcon Data="{StaticResource IcoEdit}" /></Button>
+            <Button Classes="icon" Content="⋯" ToolTip.Tip="更多操作" AutomationProperties.Name="更多操作">
+              <Button.Flyout><MenuFlyout>
+                <MenuItem Header="导出" Command="{Binding ExportRowCommand}" />
+                <MenuItem Header="上移" Command="{Binding MovePoolUpCommand}" IsVisible="{Binding CanMovePoolUp}" />
+                <MenuItem Header="下移" Command="{Binding MovePoolDownCommand}" IsVisible="{Binding CanMovePoolDown}" />
+                <MenuItem Header="{Binding}" Command="{Binding LeavePoolCommand}" IsVisible="{Binding CanLeavePool}">
+                  <MenuItem.HeaderTemplate><DataTemplate x:DataType="vm:AccountRowViewModel"><StackPanel>
+                    <TextBlock Text="{Binding PoolLeaveLabel}" />
+                    <TextBlock Classes="detail" Text="{Binding PoolLeaveHint}" />
+                  </StackPanel></DataTemplate></MenuItem.HeaderTemplate>
+                </MenuItem>
+                <Separator />
+                <MenuItem Header="删除" Command="{Binding DeleteCommand}" Foreground="{DynamicResource CriticalBrush}" ToolTip.Tip="从本程序删除；删除前会确认并做加密备份" />
+              </MenuFlyout></Button.Flyout>
+            </Button>
+          </StackPanel>
+        </Grid>
+      </views:AccountColumns>
     </DataTemplate>
   </Window.Resources>
 
   <!-- Zoom host: scales the whole layout down only when the work area is smaller than the designed
        minimum (see DialogWindowBounds.FitMainBounds). Without a zoom it is a pass-through. -->
   <LayoutTransformControl x:Name="ZoomHost">
-  <Grid RowDefinitions="Auto,Auto,*,Auto,Auto">
-
-    <!-- single toolbar row: list ops (left) | warning | file ops + settings (right) -->
-    <Border Grid.Row="0" Classes="card" Margin="10,10,10,6" Padding="12,6,10,6">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <CheckBox Content="全选" IsChecked="{Binding SelectAllVisibleChecked, Mode=TwoWay}" VerticalAlignment="Center" ToolTip.Tip="全选 / 取消当前可见行" />
-          <Button Classes="primary" Command="{Binding QuerySelectedCommand}" ToolTip.Tip="只读刷新勾选账号的额度">
-            <StackPanel Orientation="Horizontal" Spacing="7">
-              <PathIcon Data="{StaticResource IcoRefresh}" />
-              <TextBlock Text="刷新" VerticalAlignment="Center" />
+  <Grid RowDefinitions="*,30" ColumnDefinitions="52,*">
+    <Border Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0" Padding="0,10">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <StackPanel IsEnabled="{Binding !IsBusy}" Spacing="6" HorizontalAlignment="Center">
+          <RadioButton x:Name="TargetCodexBox" Classes="target" GroupName="SwitchTarget" IsChecked="{Binding SwitchTargetCodex, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" AutomationProperties.Name="Codex">
+            <ToolTip.Tip><StackPanel><TextBlock Text="Codex" FontWeight="Bold" />
+              <TextBlock Text="切换命令行与桌面版的登录；桌面版需重启。" /><TextBlock Text="写入 Responses API 会切换当前供应商。" />
+            </StackPanel></ToolTip.Tip>
+            <Image Classes="logo" Source="{DynamicResource CodexLogo}" />
+          </RadioButton>
+          <RadioButton x:Name="TargetOpenCodeBox" Classes="target" GroupName="SwitchTarget" IsChecked="{Binding SwitchTargetOpenCode, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" AutomationProperties.Name="OpenCode">
+            <ToolTip.Tip><StackPanel><TextBlock Text="OpenCode" FontWeight="Bold" />
+              <TextBlock Text="切换 OpenCode 的 OpenAI 登录。" /><TextBlock Text="可写入多个 API 供应商。" />
+            </StackPanel></ToolTip.Tip>
+            <Image Classes="logo" Source="/Assets/targets/opencode.png" />
+          </RadioButton>
+          <RadioButton x:Name="TargetPiBox" Classes="target" GroupName="SwitchTarget" IsChecked="{Binding SwitchTargetPi, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" AutomationProperties.Name="Pi">
+            <ToolTip.Tip><StackPanel><TextBlock Text="Pi" FontWeight="Bold" />
+              <TextBlock Text="切换订阅登录，无需重启 Pi。" /><TextBlock Text="写入 API 会同步模型与密钥。" />
+            </StackPanel></ToolTip.Tip>
+            <Image Classes="logo" Source="/Assets/targets/pi.png" />
+          </RadioButton>
+          <Border Width="26" Height="1" Margin="0,4" Background="{DynamicResource BorderBrush}" />
+          <RadioButton x:Name="TargetOmpBox" Classes="target" GroupName="SwitchTarget" IsChecked="{Binding SwitchTargetOmp, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" AutomationProperties.Name="OMP">
+            <ToolTip.Tip><StackPanel><TextBlock Text="OMP（Oh My Pi）" FontWeight="Bold" />
+              <TextBlock Text="写入账号池后，OMP 按规则轮换。" /><TextBlock Text="选号规则见「OMP 设置」。" />
+            </StackPanel></ToolTip.Tip>
+            <Image Classes="logo" Source="{DynamicResource OmpLogo}" />
+          </RadioButton>
+          <RadioButton x:Name="TargetHermesBox" Classes="target" GroupName="SwitchTarget" IsChecked="{Binding SwitchTargetHermes, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" AutomationProperties.Name="Hermes">
+            <ToolTip.Tip><StackPanel><TextBlock Text="Hermes" FontWeight="Bold" />
+              <TextBlock Text="订阅账号加入 Hermes 池，由 Hermes 轮换。" /><TextBlock Text="写入 API 后，在新会话中用 /model 选择。" />
+            </StackPanel></ToolTip.Tip>
+            <Image Classes="logo" Source="/Assets/targets/hermes.png" />
+          </RadioButton>
+        </StackPanel>
+        <Button x:Name="SettingsButton" Grid.Row="2" Classes="target" HorizontalAlignment="Center" IsEnabled="{Binding !IsBusy}"
+                Command="{Binding OpenSettingsCommand}" ToolTip.Tip="设置" AutomationProperties.Name="设置">
+          <PathIcon Data="{StaticResource IcoSettings}" />
+        </Button>
+      </Grid>
+    </Border>
+    <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*,Auto">
+    <Border Classes="card" Margin="10,8,10,6" Padding="8,5">
+      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" IsEnabled="{Binding !IsBusy}">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Button Classes="toolbar" Content="{Binding RefreshButtonText}" Command="{Binding QuerySelectedCommand}" Margin="0,2,5,2" Padding="7,3" FontSize="12" ToolTip.Tip="有勾选时只查询勾选项，否则查询全部订阅账号" />
+          <Border Classes="chip accent" IsVisible="{Binding HasSelection}" Padding="5,2" Margin="0,2,5,2">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="{Binding SelectedCount, StringFormat='已选 {0}'}" VerticalAlignment="Center" MaxWidth="58" TextTrimming="CharacterEllipsis" />
+              <Button x:Name="ExportButton" Classes="mini" Content="导出" Command="{Binding ExportCommand}" />
+              <Button Classes="mini danger" Content="删除" Command="{Binding DeleteSelectedCommand}" ToolTip.Tip="确认后备份并删除勾选项" />
             </StackPanel>
-          </Button>
-          <Button Classes="toolbar danger"
-                  Command="{Binding DeleteSelectedCommand}"
-                  IsEnabled="{Binding !IsBusy}"
-                  ToolTip.Tip="删除勾选的账号或 API（每项删除前先做加密备份，需确认）">
-            <StackPanel Orientation="Horizontal" Spacing="7">
-              <PathIcon Data="{StaticResource IcoTrash}" />
-              <TextBlock Text="删除" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <!-- Switch target: one of four (radio buttons, dot above the name); the list's "当前" follows it. -->
-          <StackPanel IsEnabled="{Binding !IsBusy}" Orientation="Horizontal" Spacing="0" Margin="4,0,0,0" VerticalAlignment="Center">
-            <RadioButton x:Name="TargetCodexBox" Classes="target" GroupName="SwitchTarget" Content="Codex" IsChecked="{Binding SwitchTargetCodex, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
-                         ToolTip.Tip="切号写入 ~/.codex/auth.json（Codex CLI 与桌面版共用）。桌面版已打开时需重启才生效。" />
-            <RadioButton x:Name="TargetDshBox" Classes="target" GroupName="SwitchTarget" Content="dsh" IsChecked="{Binding SwitchTargetDsh, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
-                         ToolTip.Tip="切号写入 dsh 当前的 Codex 凭据（桌面版和命令行共用，不动 Codex、OpenCode 和 pi）。" />
-            <RadioButton x:Name="TargetOpenCodeBox" Classes="target" GroupName="SwitchTarget" Content="OpenCode" IsChecked="{Binding SwitchTargetOpenCode, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
-                         ToolTip.Tip="切号把该账号设为 OpenCode 里 openai 的当前 OAuth 凭据（需要已安装 OpenCode）。" />
-            <RadioButton x:Name="TargetOmpBox" Classes="target" GroupName="SwitchTarget" Content="OMP" IsChecked="{Binding SwitchTargetOmp, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" ToolTip.Tip="Oh My Pi：导入勾选的账号，由 OMP 调度，无需切号；自定义 API 在 OMP 模型列表中使用。" />
-            <RadioButton x:Name="TargetPiBox" Classes="target" GroupName="SwitchTarget" Content="Pi" IsChecked="{Binding SwitchTargetPi, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged"
-                         ToolTip.Tip="切号写入 pi 的 ~/.pi/agent/auth.json（openai-codex，即 /login 里的 ChatGPT Plus/Pro 登录）。正在运行的 pi 会自动读取，无需重启。API 同步到 pi 的 models.json，Key 存在 auth.json。" />
+          </Border>
+          <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,5,2" IsVisible="{Binding SwitchTargetOmp}" VerticalAlignment="Center">
+            <TextBlock Classes="detail" Text="默认保留" VerticalAlignment="Center" />
+            <TextBox Text="{Binding DefaultReserveText, Mode=TwoWay}" IsEnabled="{Binding PoolAvailable}" Width="40" MinWidth="0" Padding="3,2" MinHeight="25" HorizontalContentAlignment="Center" ToolTip.Tip="未单独设置保留线时使用此值（0～100）" />
+            <TextBlock Classes="detail" Text="% 全进保留区" VerticalAlignment="Center" />
+            <ComboBox SelectedIndex="{Binding ReservePolicyIndex, Mode=TwoWay}" IsEnabled="{Binding PoolAvailable}" Width="104" MinHeight="25" Padding="4,2" FontSize="12">
+              <ComboBoxItem Content="先问我" /><ComboBoxItem Content="自动继续用" /><ComboBoxItem Content="停下不用" />
+            </ComboBox>
+            <Button x:Name="OmpSettingsButton" Classes="icon"
+                    ToolTip.Tip="OMP 设置" AutomationProperties.Name="OMP 设置">
+              <PathIcon Data="{StaticResource IcoSettings}" />
+              <Button.Flyout>
+                <Flyout>
+                  <ScrollViewer MaxHeight="340" Width="300" HorizontalScrollBarVisibility="Disabled">
+                  <StackPanel Spacing="5" Margin="0,0,8,0">
+                    <CheckBox x:Name="OmpImageGenerationBox" Content="图片生成" IsEnabled="{Binding CanEditOmpExtras}" IsChecked="{Binding OmpImageGeneration, Mode=OneWay}"
+                              Click="OnOmpImageGenerationClick" />
+                    <TextBlock Classes="detail" Text="开启后 OMP 可以生成和编辑图片" />
+                    <TextBlock Margin="0,5,0,0" Text="上下文" />
+                    <ComboBox x:Name="OmpContextBox" HorizontalAlignment="Stretch" IsEnabled="{Binding CanEditOmpExtras}" ItemsSource="{Binding OmpContextChoices}"
+                              SelectedItem="{Binding SelectedOmpContext, Mode=OneWay}" SelectionChanged="OnOmpContextSelectionChanged"
+                              AutomationProperties.Name="上下文">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:OmpContextChoice"><TextBlock Text="{Binding Name}" /></DataTemplate>
+                      </ComboBox.ItemTemplate>
+                      <ComboBox.Styles>
+                        <Style Selector="ComboBoxItem" x:DataType="vm:OmpContextChoice">
+                          <Setter Property="IsEnabled" Value="{Binding IsSelectable}" />
+                        </Style>
+                      </ComboBox.Styles>
+                    </ComboBox>
+                    <TextBlock Classes="detail" TextWrapping="Wrap" Text="上下文越大，每次请求带的内容越多，额度消耗越快。" />
+                    <Separator Margin="0,3" />
+                    <TextBlock Classes="detail" Text="OMP 选号顺序（19.4.4）" FontWeight="SemiBold" />
+                    <TextBlock Classes="detail" TextWrapping="Wrap" Text="① 排除限流、套餐不支持、额度用完或低于保留线的号。&#10;② 优先用 5 小时窗口尚未用过的号。&#10;③ 5 小时已用 85% 以上的号往后排。&#10;④ 再按手动排序。&#10;⑤ 同序时优先用额度最快到期的号。" />
+                    <TextBlock Classes="detail" TextWrapping="Wrap" Text="会话沿用同一个号，直到它进入保留区且另有号在保留线以上。设置「回 N%」后，前面的号恢复到 N% 就在下次请求时切回；不设则只有新会话优先用它。" />
+                    <TextBlock Classes="detail" TextWrapping="Wrap" Text="同团队不会自动优先，可把 Team 号拖到前面。用 /session pin 固定的号不自动切换。写入后 OMP 自动读取规则；图片生成和上下文设置立即生效，无需另行写入。" />
+                  </StackPanel>
+                  </ScrollViewer>
+                </Flyout>
+              </Button.Flyout>
+            </Button>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,2" IsVisible="{Binding !SupportsAccountSwitch}">
+            <TextBlock Text="{Binding PendingPoolText}" Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center" FontSize="12" />
+            <Button x:Name="WritePoolButton" Classes="primary" Command="{Binding WritePoolCommand}" IsEnabled="{Binding CanWritePool}" Padding="7,4" FontSize="12">
+              <Panel><TextBlock Text="写入 OMP" IsVisible="{Binding SwitchTargetOmp}" /><TextBlock Text="写入 Hermes" IsVisible="{Binding SwitchTargetHermes}" /></Panel>
+            </Button>
           </StackPanel>
         </StackPanel>
-        <TextBlock Grid.Column="1" Classes="subtitle" Text="{Binding TargetHint}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="使用导入菜单将勾选的 API 写给所选目标。OpenCode 可同时选用所有 API；Codex 一次只用一个，且只支持 Responses 协议。" />
-        <TextBlock Grid.Column="1" Classes="error" Text="{Binding ProviderWarning}" TextWrapping="NoWrap" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0,10,0" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ProviderWarning}" />
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <Button Classes="toolbar" Command="{Binding ReadTargetCommand}">
-            <ToolTip.Tip>
-              <StackPanel>
-                <TextBlock Text="重新读取本机 DSH 账号" />
-                <TextBlock Text="{Binding DshStatus}" MaxWidth="560" TextWrapping="Wrap" Opacity="0.8" />
-              </StackPanel>
-            </ToolTip.Tip>
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <PathIcon Data="{StaticResource IcoRead}" />
-              <TextBlock Text="读取" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <Button Classes="toolbar" IsEnabled="{Binding !IsBusy}" ToolTip.Tip="选择导入来源">
+        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding PoolValidationError}" Classes="error" FontSize="12" TextWrapping="Wrap"
+                   IsVisible="{Binding PoolValidationError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <Button x:Name="AddMenuButton" Classes="primary" Content="＋ 添加">
             <Button.Flyout><MenuFlyout>
-              <MenuItem Header="从已有配置导入" Command="{Binding ImportExistingCommand}" />
-              <MenuItem Header="选择文件" Command="{Binding ImportCommand}" />
+              <MenuItem Header="登录订阅账号" Command="{Binding AddLoginCommand}">
+                <MenuItem.HeaderTemplate><DataTemplate x:DataType="x:String"><StackPanel>
+                  <TextBlock Text="{Binding}" />
+                  <TextBlock Classes="detail" Text="已有的号重新登录会更新登录信息" />
+                </StackPanel></DataTemplate></MenuItem.HeaderTemplate>
+              </MenuItem>
+              <MenuItem Header="添加 API 供应商" Command="{Binding AddApiCommand}" />
+              <Separator />
+              <MenuItem Header="从文件导入…" Command="{Binding ImportCommand}" />
+              <MenuItem Header="从 WebDAV 下载" Command="{Binding SyncDownloadCommand}" />
             </MenuFlyout></Button.Flyout>
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <PathIcon Data="{StaticResource IcoImport}" />
-              <TextBlock Text="导入" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <Button Classes="toolbar" Command="{Binding ExportCommand}" ToolTip.Tip="导出勾选的已保存账号">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <PathIcon Data="{StaticResource IcoExport}" />
-              <TextBlock Text="导出" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <Button Classes="toolbar" Command="{Binding OpenSettingsCommand}" ToolTip.Tip="设置">
-            <PathIcon Data="{StaticResource IcoSettings}" />
-          </Button>
-          <Button Classes="primary" Command="{Binding AddAccountCommand}" IsEnabled="{Binding !IsBusy}" ToolTip.Tip="添加账号：浏览器 OAuth 授权或添加 API 供应商">
-            <PathIcon Data="{StaticResource IcoAdd}" />
           </Button>
         </StackPanel>
       </Grid>
@@ -249,7 +333,7 @@
 
     <!-- body -->
     <Border Grid.Row="2" Classes="card" Margin="10,0,10,6">
-      <Grid RowDefinitions="Auto,Auto,Auto,*">
+      <Grid RowDefinitions="Auto,Auto,*">
 
         <!-- import preview -->
         <Border Grid.Row="0"
@@ -263,65 +347,48 @@
               <Button Grid.Column="2" Classes="primary" Content="确认导入" Command="{Binding CommitImportCommand}" Margin="8,0,0,0" />
               <Button Grid.Column="3" Classes="toolbar" Content="取消" Command="{Binding CancelImportCommand}" Margin="8,0,0,0" />
             </Grid>
-            <ScrollViewer Grid.Row="1" MaxHeight="120" Margin="0,6,0,0">
+            <ScrollViewer Grid.Row="1" MaxHeight="100" Margin="0,6,0,0" HorizontalScrollBarVisibility="Disabled">
               <StackPanel Spacing="6">
                 <ItemsControl ItemsSource="{Binding ImportRows}" ItemTemplate="{StaticResource ImportRowTemplate}" />
                 <TextBlock Text="{Binding ImportNotes}" Classes="subtitle" TextWrapping="Wrap" IsVisible="{Binding HasImportNotes}" />
-                <ItemsControl ItemsSource="{Binding ImportRepairs}" IsVisible="{Binding ImportRepairsVisible}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:ImportRepairViewModel">
-                      <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Text}" />
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
               </StackPanel>
             </ScrollViewer>
           </Grid>
         </Border>
 
-        <!-- Read-only target inventory, separate from the editable local list below. -->
-        <ScrollViewer Grid.Row="1" IsVisible="{Binding HasTargetReadReport}"
-                      Margin="10,6" MaxHeight="128" HorizontalScrollBarVisibility="Disabled">
-          <TextBlock Text="{Binding TargetReadReport}" TextWrapping="Wrap" />
-        </ScrollViewer>
-
-        <!-- list header -->
-        <Grid Grid.Row="2" Margin="0,6,0,4">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="34" />
-            <ColumnDefinition Width="*" MinWidth="140" />
-            <ColumnDefinition Width="180" />
-            <ColumnDefinition Width="128" />
-            <ColumnDefinition Width="128" />
-            <ColumnDefinition Width="182" />
-          </Grid.ColumnDefinitions>
-          <TextBlock Grid.Column="0" Classes="colhead" Text="选择" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
-          <TextBlock Grid.Column="1" Classes="colhead" Text="本地账号 / API" TextTrimming="CharacterEllipsis" />
-          <TextBlock Grid.Column="2" Classes="colhead" Text="订阅信息" TextTrimming="CharacterEllipsis" />
-          <TextBlock Grid.Column="3" Classes="colhead" Text="5 小时窗口（剩余）" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
-          <TextBlock Grid.Column="4" Classes="colhead" Text="本周窗口（剩余）" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
-          <TextBlock Grid.Column="5" Classes="colhead" Text="操作" TextTrimming="CharacterEllipsis" />
-        </Grid>
-
-        <ScrollViewer Grid.Row="3" HorizontalScrollBarVisibility="Disabled">
+        <Border Grid.Row="1" MaxWidth="{Binding #RowsScroller.Viewport.Width}" Padding="0,4,0,4" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+        <views:AccountColumns>
+          <CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding SelectAllVisibleChecked, Mode=TwoWay}" ToolTip.Tip="全选 / 清除" AutomationProperties.Name="全选" />
+          <TextBlock Grid.Column="1" Classes="colhead" Text="账号 / API" />
+          <TextBlock Grid.Column="2" Classes="colhead" Text="订阅" />
+          <TextBlock Grid.Column="3" Classes="colhead" Text="5 小时（剩余）" TextTrimming="CharacterEllipsis" />
+          <TextBlock Grid.Column="4" Classes="colhead" Text="本周（剩余）" TextTrimming="CharacterEllipsis" />
+          <Grid Grid.Column="5" Classes="actions">
+            <TextBlock Classes="colhead" HorizontalAlignment="Right" Text="操作" IsVisible="{Binding !SwitchTargetOmp}" />
+            <TextBlock Classes="colhead" HorizontalAlignment="Right" Text="OMP 规则 · 操作" IsVisible="{Binding SwitchTargetOmp}" />
+          </Grid>
+        </views:AccountColumns>
+        </Border>
+        <ScrollViewer x:Name="RowsScroller" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <ItemsControl Classes="accountList" ItemsSource="{Binding Accounts}" ItemTemplate="{StaticResource AccountRowTemplate}" />
         </ScrollViewer>
       </Grid>
     </Border>
 
     <!-- log panel -->
-    <Border Grid.Row="3" Classes="card" Margin="10,0,10,6" Padding="8" IsVisible="{Binding LogExpanded}" MaxHeight="130">
+    <Border Grid.Row="3" Classes="card" Margin="10,0,10,8" Padding="8,4" IsVisible="{Binding LogExpanded}" Height="120">
       <Grid RowDefinitions="Auto,*">
-        <StackPanel Orientation="Horizontal" Spacing="8">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
           <TextBlock Text="运行日志" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <Button Classes="mini" Content="打开日志目录" Command="{Binding RevealLogsCommand}" />
-          <Button Classes="mini" Content="清空" Command="{Binding ClearLogCommand}" />
-        </StackPanel>
-        <ScrollViewer Grid.Row="1" Margin="0,4,0,0" HorizontalScrollBarVisibility="Auto">
+          <Button Grid.Column="1" Classes="mini" Content="打开日志目录" Command="{Binding RevealLogsCommand}" />
+          <Button Grid.Column="2" Classes="mini" Content="清空" Command="{Binding ClearLogCommand}" Margin="5,0" />
+          <Button Grid.Column="3" Classes="mini" Content="收起 ▾" Click="OnCollapseLog" />
+        </Grid>
+        <ScrollViewer Grid.Row="1" Margin="0,4,0,0" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <ItemsControl ItemsSource="{Binding LogLines}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="x:String">
-                <TextBlock Text="{Binding}" FontFamily="Consolas,Menlo,monospace" FontSize="11" TextWrapping="NoWrap" />
+                <TextBlock Text="{Binding}" Classes="detail" FontFamily="Consolas,DejaVu Sans Mono,monospace" TextWrapping="Wrap" />
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
@@ -329,32 +396,24 @@
       </Grid>
     </Border>
 
-    <!-- status bar: the left part wraps onto a second line instead of overflowing; the buttons stay at the right -->
-    <Border Grid.Row="4" Margin="10,0,10,8">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <ProgressBar Grid.Column="0" IsIndeterminate="True" Width="70" Height="5" VerticalAlignment="Center" Margin="0,0,10,0" IsVisible="{Binding IsWorking}" />
-        <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-          <TextBlock Text="{Binding StatusText}" MaxWidth="360" VerticalAlignment="Center" Margin="0,2,12,2" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusText}" />
-          <Border Classes="chip warn" IsVisible="{Binding HasUndo}" Margin="0,2,12,2">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <TextBlock Text="{Binding UndoText}" VerticalAlignment="Center" MaxWidth="240" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding UndoText}" />
-              <Button Classes="chipAction" Content="撤销" Command="{Binding UndoDeleteCommand}" IsEnabled="{Binding !IsBusy}" ToolTip.Tip="从删除前的加密备份恢复这个供应商（原 ID、Key 引用和 Key）" />
-              <Button Classes="chipAction" Content="×" Command="{Binding DismissUndoCommand}" ToolTip.Tip="不再显示" />
-            </StackPanel>
+    </Grid>
+    <Border Grid.Row="1" Grid.ColumnSpan="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="10,0,8,0">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" VerticalAlignment="Center">
+        <Ellipse Classes="targetDot" Width="7" Height="7" VerticalAlignment="Center" Classes.available="{Binding TargetAvailable}" />
+        <TextBlock Grid.Column="1" Classes="detail" Text="{Binding TargetStatusText}" Margin="5,0" MaxWidth="310" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding TargetStatusText}" />
+        <TextBlock Grid.Column="2" Text="│" Foreground="{DynamicResource BorderBrush}" VerticalAlignment="Center" />
+        <Grid Grid.Column="3" Margin="5,0">
+          <TextBlock Text="{Binding DisplayStatusText}" Classes.warning="{Binding HasStatusWarning}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayStatusText}" />
+          <ProgressBar Height="2" VerticalAlignment="Bottom" IsIndeterminate="True" IsVisible="{Binding IsWorking}" />
+        </Grid>
+        <Border Grid.Column="4" Classes="chip warn" IsVisible="{Binding HasUndo}" Margin="0,0,6,0">
+          <StackPanel Orientation="Horizontal" Spacing="4">
+            <TextBlock Text="{Binding UndoText}" VerticalAlignment="Center" MaxWidth="120" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding UndoText}" />
+            <Button Classes="chipAction" Content="撤销" Command="{Binding UndoDeleteCommand}" IsEnabled="{Binding !IsBusy}" />
+            <Button Classes="chipAction" Content="×" Command="{Binding DismissUndoCommand}" ToolTip.Tip="不再显示" />
+          </StackPanel>
           </Border>
-          <Border Classes="chip warn" IsVisible="{Binding HasReferenceWarning}" Margin="0,2,12,2">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <TextBlock Text="{Binding ReferenceWarning}" VerticalAlignment="Center" MaxWidth="280" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ReferenceWarning}" />
-              <Button Classes="chipAction" Content="修复" Command="{Binding RepairReferencesCommand}" IsEnabled="{Binding !IsBusy}" ToolTip.Tip="列出这些引用并选择如何修复" />
-            </StackPanel>
-          </Border>
-          <TextBlock Text="{Binding SummaryText}" Classes="subtitle" VerticalAlignment="Center" Margin="0,2,12,2" TextTrimming="CharacterEllipsis" MaxWidth="300" ToolTip.Tip="{Binding SummaryText}" />
-          <TextBlock Text="{Binding CurrentText}" Classes="subtitle" VerticalAlignment="Center" Margin="0,2,12,2" TextTrimming="CharacterEllipsis" MaxWidth="240" ToolTip.Tip="{Binding CurrentText}" />
-        </WrapPanel>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button Classes="mini" Content="检查更新" Command="{Binding CheckUpdatesCommand}" IsEnabled="{Binding !IsUpdating}" Margin="0" ToolTip.Tip="{Binding CurrentVersionText}" />
-          <ToggleButton Content="日志" IsChecked="{Binding LogExpanded}" Padding="8,2" />
-        </StackPanel>
+        <ToggleButton Grid.Column="5" Content="{Binding LogToggleText}" IsChecked="{Binding LogExpanded, Mode=TwoWay}" Padding="6,1" MinHeight="22" />
       </Grid>
     </Border>
   </Grid>

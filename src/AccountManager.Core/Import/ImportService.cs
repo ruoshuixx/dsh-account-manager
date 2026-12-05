@@ -53,13 +53,19 @@ public sealed class ImportPreview
     /// </summary>
     public HashSet<string>? SelectedKeys { get; set; }
 
+    /// <summary>Non-OAuth API entries omitted in a direct Codex preview.</summary>
+    public int SkippedApiRows { get; init; }
+
+    /// <summary>Unusable entries that do not block importing the other logins in a direct Codex preview.</summary>
+    public int SkippedInvalidRows { get; init; }
+
     /// <summary>Planned repairs of dangling model references that this import makes possible (default: all applied).</summary>
     public List<ImportRepair> Repairs { get; init; } = new();
 
     /// <summary>When non-null, only repairs whose <see cref="ImportRepair.Key"/> is in this set are applied. Null means all.</summary>
     public HashSet<string>? SelectedRepairKeys { get; set; }
 
-    /// <summary>Notes about how API accounts map onto providers dsh already has or had (no secrets).</summary>
+    /// <summary>Notes about how API accounts map onto local providers (no secrets).</summary>
     public List<string> Notes { get; init; } = new();
 }
 
@@ -123,10 +129,10 @@ public sealed class ImportService
     }
 
     /// <summary>
-    /// Parses a Cockpit export array into preview rows without writing anything. Rejects files
-    /// over 20MB, non-array roots, empty arrays and duplicate identities.
+    /// Parses a Cockpit export without writes. Direct Codex imports defer deduplication to the
+    /// destination and skip the local API repair plan.
     /// </summary>
-    public async Task<ImportPreview> PreviewAsync(string path, CancellationToken cancellationToken = default)
+    public async Task<ImportPreview> PreviewAsync(string path, CancellationToken cancellationToken = default, bool directCodex = false)
     {
         _log.Info("开始读取导入文件：" + path);
 
@@ -183,12 +189,24 @@ public sealed class ImportService
         var oauthMethod = VaultCredentialMapper.DefaultMethodId;
 
         var rows = new List<ImportRow>();
+        var skippedApis = 0;
+        var skippedInvalid = 0;
         for (var i = 0; i < accounts.Count; i++)
         {
+            if (directCodex && string.Equals(JsonMerge.GetString(accounts[i], "auth_mode"), "apikey", StringComparison.OrdinalIgnoreCase))
+            {
+                skippedApis++;
+                continue;
+            }
             ImportRow row;
             try
             {
                 row = ConvertAccount(accounts[i], oauthMethod);
+            }
+            catch (Exception ex) when (directCodex && ex is DshException or ArgumentOutOfRangeException)
+            {
+                skippedInvalid++;
+                continue;
             }
             catch (Exception ex)
             {
@@ -197,15 +215,17 @@ public sealed class ImportService
 
             _secrets.Register(row.Value);
             row.Key = "preview-" + row.Provider + "|" + Sha256Hex(row.Identity);
+            if (directCodex) row.Key += "|" + i;
             rows.Add(row);
         }
 
-        var identities = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in rows)
+        if (!directCodex)
         {
-            if (!identities.Add(row.Provider + "\u0000" + row.Identity))
+            var identities = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in rows)
             {
-                throw new DshException("导出文件中存在重复账号身份，请先去重；不会猜测哪份令牌更新。");
+                if (!identities.Add(row.Provider + "\u0000" + row.Identity))
+                    throw new DshException("导出文件中存在重复账号身份，请先去重；不会猜测哪份令牌更新。");
             }
         }
 
@@ -214,10 +234,20 @@ public sealed class ImportService
         var result = new ImportPreview
         {
             Rows = rows.Select(ToPreviewRow).ToList(),
+            SkippedApiRows = skippedApis,
+            SkippedInvalidRows = skippedInvalid,
             Payload = rows,
         };
-        await PlanRepairsAsync(rows, result, cancellationToken).ConfigureAwait(false);
+        if (!directCodex) await PlanRepairsAsync(rows, result, cancellationToken).ConfigureAwait(false);
         return result;
+    }
+
+    /// <summary>Selected Codex payloads for a target that imports directly, without saving to the local vault.</summary>
+    public static IReadOnlyList<JsonObject> SelectedCodexLogins(ImportPreview preview)
+    {
+        if (preview.Payload is not List<ImportRow> rows) throw new DshException("导入预览数据无效；请重新预览。");
+        return rows.Where(row => row.Kind == AccountKind.Codex && (preview.SelectedKeys is null || preview.SelectedKeys.Contains(row.Key)))
+            .Select(row => row.Raw!).ToList();
     }
 
     /// <summary>
@@ -499,7 +529,7 @@ public sealed class ImportService
 
         if (apiWritten.Count > 0)
         {
-            Report(messages, "已更新 API 接口和模型配置；运行中的 dsh 会自动热加载，不重启。", LogLevel.Info);
+            Report(messages, "已更新本地 API 接口和模型配置。", LogLevel.Info);
         }
 
         if (_subscriptions is not null && cacheRecords.Count > 0)
@@ -516,13 +546,16 @@ public sealed class ImportService
             }
         }
 
-        foreach (var row in apiWritten)
+        if (_api is not DshBackend { LocalOnly: true })
         {
-            var package = JsonMerge.GetString(apiDefinitions[row.Provider], "package");
-            if (package is null || !OpenAiApiProtocol.IsManagedPackage(package)) { continue; }
-            var runtime = await _api.VerifyProviderAsync(row.Provider, package, CancellationToken.None).ConfigureAwait(false);
-            Report(messages, row.Label + "：" + runtime.Message,
-                runtime.State == ProviderRuntimeState.Applied ? LogLevel.Info : LogLevel.Warn);
+            foreach (var row in apiWritten)
+            {
+                var package = JsonMerge.GetString(apiDefinitions[row.Provider], "package");
+                if (package is null || !OpenAiApiProtocol.IsManagedPackage(package)) { continue; }
+                var runtime = await _api.VerifyProviderAsync(row.Provider, package, CancellationToken.None).ConfigureAwait(false);
+                Report(messages, row.Label + "：" + runtime.Message,
+                    runtime.State == ProviderRuntimeState.Applied ? LogLevel.Info : LogLevel.Warn);
+            }
         }
 
         await ApplyRepairsAsync(preview, apiTargets, messages, cancellationToken).ConfigureAwait(false);
@@ -593,7 +626,7 @@ public sealed class ImportService
             }
             else if (ProviderIdPattern.IsMatch(sourceId) && views.ContainsKey(sourceId) && !claimed.Contains(sourceId))
             {
-                target = new ApiTarget { ProviderId = sourceId, Existing = true, KeepExisting = true, Note = "与 dsh 里已有的供应商 " + sourceId + " 同名，更新它而不是新建。" };
+                target = new ApiTarget { ProviderId = sourceId, Existing = true, KeepExisting = true, Note = "与已有供应商 " + sourceId + " 同名，更新它而不是新建。" };
             }
             else
             {
@@ -609,12 +642,12 @@ public sealed class ImportService
                     target = new ApiTarget
                     {
                         ProviderId = id, Existing = true, KeepExisting = true,
-                        Note = "接口地址和密钥与 dsh 里已有的供应商 " + (string.IsNullOrWhiteSpace(name) ? id : name + "（" + id + "）") + " 相同，更新它而不是新建。",
+                        Note = "接口地址和密钥与已有供应商 " + (string.IsNullOrWhiteSpace(name) ? id : name + "（" + id + "）") + " 相同，更新它而不是新建。",
                     };
                 }
                 else if (ProviderIdPattern.IsMatch(sourceId) && danglingIds.Contains(sourceId) && !claimed.Contains(sourceId))
                 {
-                    target = new ApiTarget { ProviderId = sourceId, Note = "dsh 的设置仍在引用已不存在的供应商 " + sourceId + "，将按这个 ID 恢复它。" };
+                    target = new ApiTarget { ProviderId = sourceId, Note = "模型设置仍在引用已不存在的供应商 " + sourceId + "，将按这个 ID 恢复它。" };
                 }
             }
 
@@ -635,7 +668,7 @@ public sealed class ImportService
             foreach (var r in (await _references.ScanAsync(ct).ConfigureAwait(false)).Dangling) { ids.Add(r.Provider); }
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { _log.Warn("检查 dsh 的模型引用失败：" + _secrets.Redact(ex.Message)); }
+        catch (Exception ex) { _log.Warn("检查模型引用失败：" + _secrets.Redact(ex.Message)); }
         return ids;
     }
 

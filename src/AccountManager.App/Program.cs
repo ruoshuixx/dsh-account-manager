@@ -27,8 +27,8 @@ internal static class Program
             if (instance.ActivationFailed)
             {
                 Console.Error.WriteLine(instance.OwnershipUnconfirmed
-                    ? "DshAccountManager: could not establish single-instance ownership (unsafe or inaccessible runtime directory); refusing to start."
-                    : "DshAccountManager: could not activate the running window (single-instance hand-off failed).");
+                    ? "AI Account Manager: could not establish single-instance ownership (unsafe or inaccessible runtime directory); refusing to start."
+                    : "AI Account Manager: could not activate the running window (single-instance hand-off failed).");
                 instance.Dispose();
                 return 3;
             }

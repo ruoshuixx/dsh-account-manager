@@ -3,15 +3,17 @@ using AccountManager.App.ViewModels;
 using AccountManager.App.Views;
 using AccountManager.Core.Accounts;
 using AccountManager.Core.Actions;
-using AccountManager.Core.Dsh;
 using AccountManager.Core.Logging;
 using AccountManager.Core.Models;
+using AccountManager.Core.Pi;
 using AccountManager.Core.Quota;
 using AccountManager.Core.Security;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Xunit;
@@ -38,26 +40,48 @@ public sealed class CompactLayoutTests : IDisposable
     }
 
     private AppServices Services()
-        => new(new AppSettings { DshHome = Path.Combine(_root, "dsh"), DshProfile = "desktop" }, Path.Combine(_root, "app"),
+        => new(new AppSettings(), Path.Combine(_root, "app"),
             new AppLog(new SecretRegistry(), Path.Combine(_root, "logs")), Path.Combine(_root, "backups"));
 
     [AvaloniaFact]
-    public void ImportMenuOffersBothSourcesAndLocalRowsStartUnchecked()
+    public void AddMenuOffersLoginApiAndBothImportSources()
     {
-        var (window, vm) = OpenMain(MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 1);
+        var (window, _) = OpenMain(MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 1);
         try {
-            var button = window.GetVisualDescendants().OfType<Button>().Single(b => b.Flyout is MenuFlyout);
+            var button = window.FindControl<Button>("AddMenuButton")!;
             var flyout = (MenuFlyout)button.Flyout!;
             flyout.ShowAt(button); Dispatcher.UIThread.RunJobs();
             var items = flyout.Items.OfType<MenuItem>().ToArray();
-            Assert.Equal(new[]{"从已有配置导入", "选择文件"},items.Select(x=>x.Header));
-            Assert.Same(vm.ImportExistingCommand, items[0].Command);
-            Assert.Same(vm.ImportCommand, items[1].Command);
-            items[0].Command!.Execute(null);
-            Assert.True(vm.ImportPanelVisible); Assert.NotEmpty(vm.ImportRows);
-            Assert.All(vm.ImportRows,r=>Assert.False(r.IsImportSelected));
+            Assert.Equal(new[] { "登录订阅账号", "添加 API 供应商", "从文件导入…", "从 WebDAV 下载" }, items.Select(x => x.Header));
+            Assert.All(items, item => Assert.NotNull(item.Command));
             flyout.Hide();
         } finally {window.Close();}
+    }
+
+    [AvaloniaFact]
+    public void HeaderSelectionShowsBatchActionsAndUpdatesRefreshScope()
+    {
+        var (window, vm) = OpenMain(MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 1);
+        try
+        {
+            var button = window.FindControl<Button>("ExportButton")!;
+            Assert.False(button.IsEffectivelyVisible);
+            var all = window.GetVisualDescendants().OfType<CheckBox>().Single(c => AutomationProperties.GetName(c) == "全选");
+            all.IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            Assert.All(vm.Accounts, row => Assert.True(row.IsQuotaSelected));
+            Assert.True(button.IsEffectivelyVisible);
+            Assert.Same(vm.ExportCommand, button.Command);
+            Assert.Contains(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, $"⟳ 刷新 {vm.Accounts.Count} 个"));
+            all.IsChecked = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(button.IsEffectivelyVisible);
+            Assert.Contains(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "⟳ 刷新全部"));
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     // ---- synthetic rows -------------------------------------------------------------------
@@ -72,9 +96,9 @@ public sealed class CompactLayoutTests : IDisposable
             AccountId = "acct-" + id, Active = active, TargetCurrent = active, Status = "就绪", StatusCode = "Ready", SubscriptionExpires = DateTimeOffset.UtcNow.AddDays(28),
         }, vm)
         {
-            Quota5h = Bar(fiveHour, "1h8m · 10-20 18:57"),
+            Quota5h = Bar(fiveHour, "1h8m · 18:57"),
             QuotaWk = Bar(week, "3d4h · 10-23 09:30"),
-            ResetCreditsText = "重置",
+            ResetCreditsText = "×2", HasResetCredits = true,
         };
 
     private static AccountRowViewModel ApiRow(MainWindowViewModel vm, string id, string name)
@@ -94,11 +118,7 @@ public sealed class CompactLayoutTests : IDisposable
         vm.Accounts.Add(ApiRow(vm, "a1", LongProvider));
         vm.Accounts.Add(ApiRow(vm, "a2", LongGateway));
         vm.Accounts.Add(ApiRow(vm, "a3", "短名"));
-        vm.SummaryText = "共 8 项（Codex 5 · API 3） · 供应商 3";
-        vm.CurrentText = "当前账号：" + LongEmail;
         vm.StatusText = "额度查询完成：5/5 成功。";
-        vm.ReferenceWarning = "dsh 设置中有 12 处引用了不存在的供应商";
-        vm.HasReferenceWarning = true;
         vm.ProviderWarning = "有 2 个供应商缺少可用的 Key，已在列表中标出，请检查后再使用。";
     }
 
@@ -115,6 +135,59 @@ public sealed class CompactLayoutTests : IDisposable
         return (window, vm);
     }
 
+    [AvaloniaFact]
+    public void BothThemesSupplyTheCompletePaletteAndExpectedSurfaceColors()
+    {
+        var resources = Application.Current!.Resources;
+        var dark = Assert.IsAssignableFrom<IResourceDictionary>(resources.ThemeDictionaries[ThemeVariant.Dark]);
+        var light = Assert.IsAssignableFrom<IResourceDictionary>(resources.ThemeDictionaries[ThemeVariant.Light]);
+        Assert.Equal(dark.Keys.Cast<string>().Order(), light.Keys.Cast<string>().Order());
+        foreach (var (key, darkHex, lightHex) in new[]
+        {
+            ("AppBackgroundBrush", "#0E1116", "#F4F6FA"),
+            ("SidebarBrush", "#0B0E13", "#E9EDF4"),
+            ("TargetTileBorderBrush", "#2A3040", "#D5DBE6"),
+            ("ScrollBarPanningThumbBackground", "#3A4256", "#C3CAD7"),
+        })
+        {
+            Assert.True(resources.TryGetResource(key, ThemeVariant.Dark, out var darkBrush));
+            Assert.Equal(Color.Parse(darkHex), Assert.IsAssignableFrom<ISolidColorBrush>(darkBrush).Color);
+            Assert.True(resources.TryGetResource(key, ThemeVariant.Light, out var lightBrush));
+            Assert.Equal(Color.Parse(lightHex), Assert.IsAssignableFrom<ISolidColorBrush>(lightBrush).Color);
+        }
+    }
+
+    [AvaloniaFact]
+    public void SwitchingTheOpenWindowThemeRecolorsExistingRowsAndTargetLogos()
+    {
+        var (window, vm) = OpenMain(860, 480, 1);
+        try
+        {
+            var row = vm.Accounts.Single(r => r.Key == "c2");
+            var visuals = window.GetVisualDescendants();
+            var plan = visuals.OfType<TextBlock>().Single(t => t.DataContext == row && t.Text == row.PlanText && t.Parent is Border);
+            var quota = visuals.OfType<AccountManager.App.Controls.QuotaBar>().Single(b => b.DataContext == row.Quota5h);
+            var codex = (Image)window.FindControl<RadioButton>("TargetCodexBox")!.Content!;
+            var omp = (Image)window.FindControl<RadioButton>("TargetOmpBox")!.Content!;
+            foreach (var variant in new[] { ThemeVariant.Dark, ThemeVariant.Light })
+            {
+                window.RequestedThemeVariant = variant;
+                Dispatcher.UIThread.RunJobs();
+                object Resource(string key)
+                {
+                    Assert.True(Application.Current!.Resources.TryGetResource(key, variant, out var value), key);
+                    Assert.NotNull(value);
+                    return value;
+                }
+                Assert.Equal(((ISolidColorBrush)Resource($"Team{row.PlanTone}Brush")).Color, ((ISolidColorBrush)plan.Foreground!).Color);
+                Assert.Equal(Color.Parse(variant == ThemeVariant.Dark ? "#E0902B" : "#C07A10"), ((ISolidColorBrush)quota.Fill!).Color);
+                Assert.Same(Resource("CodexLogo"), codex.Source);
+                Assert.Same(Resource("OmpLogo"), omp.Source);
+            }
+        }
+        finally { window.Close(); }
+    }
+
     // ---- main window -------------------------------------------------------------------------
 
     [AvaloniaFact]
@@ -122,6 +195,72 @@ public sealed class CompactLayoutTests : IDisposable
     {
         var (window, _) = OpenMain(MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 1.0);
         try { LayoutProbe.AssertClean(window); }
+        finally { window.Close(); }
+    }
+
+    public static IEnumerable<object[]> TargetThemes =>
+        from target in new[] { SwitchTarget.Codex, SwitchTarget.OpenCode, SwitchTarget.Pi, SwitchTarget.Omp, SwitchTarget.Hermes }
+        from dark in new[] { false, true }
+        select new object[] { target, dark };
+
+    [AvaloniaTheory]
+    [MemberData(nameof(TargetThemes))]
+    public void FullToolbarAndAccountRowsAt860By480NeedNoHorizontalScrolling(SwitchTarget target, bool dark)
+    {
+        var (window, vm) = OpenMain(860, 480, 1);
+        try
+        {
+            window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+            vm.SelectSwitchTargetForTest(target);
+            if (target is SwitchTarget.Omp or SwitchTarget.Hermes)
+            {
+                var id = target == SwitchTarget.Omp ? new PoolId(LongEmail, "acct-c1") : new PoolId("", "c1");
+                vm.AcceptPoolRead(new PoolSnapshot(target, Path.Combine(_root, "pool"), null, 1,
+                    new HashSet<PoolId> { id }, new HashSet<string> { "cockpit-a1" },
+                    target == SwitchTarget.Omp ? new OmpRotation([new(LongEmail, "acct-c1", 100, 15, 100)], 10, "auto") : null,
+                    target == SwitchTarget.Omp ? new OmpExtras(false, false, -1) : null));
+                if (target == SwitchTarget.Omp) { vm.DefaultReserveText = "12"; }
+                else { vm.Accounts.First(r => r.CanJoinPool).JoinPoolCommand.Execute(null); }
+            }
+            vm.SelectAllVisibleChecked = true;
+            vm.LogExpanded = true;
+            vm.LogLines.Add(new string('x', 250));
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var scroller = window.FindControl<ScrollViewer>("RowsScroller")!;
+            Assert.True(scroller.Extent.Height > scroller.Viewport.Height);
+            Assert.True(scroller.Extent.Width <= scroller.Viewport.Width + 0.5);
+            var add = window.FindControl<Button>("AddMenuButton")!;
+            var export = window.FindControl<Button>("ExportButton")!;
+            Assert.True(export.IsEffectivelyVisible);
+            var addRect = LayoutProbe.ToWindow(add, window, new Rect(add.Bounds.Size));
+            var exportRect = LayoutProbe.ToWindow(export, window, new Rect(export.Bounds.Size));
+            Assert.InRange(exportRect.Center.Y, addRect.Top, addRect.Bottom);
+            Assert.True(addRect.Right <= 860);
+            var ompSettings = window.FindControl<Button>("OmpSettingsButton")!;
+            Assert.Equal(target == SwitchTarget.Omp, ompSettings.IsEffectivelyVisible);
+            if (target == SwitchTarget.Omp)
+            {
+                Assert.True(ompSettings.IsEffectivelyEnabled);
+                var write = window.FindControl<Button>("WritePoolButton")!;
+                Assert.True(LayoutProbe.ToWindow(write, window, new Rect(write.Bounds.Size)).Right
+                            <= addRect.Left);
+            }
+
+            var area = LayoutProbe.ToWindow(scroller, window, new Rect(scroller.Bounds.Size));
+            var menus = scroller.GetVisualDescendants().OfType<Button>().Where(b => AutomationProperties.GetName(b) == "更多操作").ToList();
+            Assert.Equal(vm.Accounts.Count, menus.Count);
+            Assert.All(menus, more => Assert.True(LayoutProbe.ToWindow(more, window, new Rect(more.Bounds.Size)).Right <= area.Right + 0.5));
+            foreach (var more in menus)
+            {
+                var actions = more.GetVisualParent<StackPanel>()!.Children.OfType<Button>().Where(b => b.IsVisible).ToList();
+                var row = Assert.IsType<AccountRowViewModel>(more.DataContext);
+                if (row.IsApi) { Assert.Same(row.WriteApiCommand, actions[0].Command); }
+                else { Assert.Same(row.RefreshCommand, actions[0].Command); }
+            }
+            LayoutProbe.AssertClean(window);
+        }
         finally { window.Close(); }
     }
 
@@ -174,29 +313,36 @@ public sealed class CompactLayoutTests : IDisposable
     [AvaloniaTheory]
     [InlineData(1.0)]
     [InlineData(1.75)]
-    public void TheSwitchTargetBoxesAndTheApiListHintFitTheToolbar(double scaling)
+    public void FiveTargetTilesAndTargetSpecificHelpFitTheSidebar(double scaling)
     {
         var fitted = DialogWindowBounds.FitMainBounds(1368, 768, scaling, MainWindow.DesignMinWidth, MainWindow.DesignMinHeight,
             MainWindow.DesignMinWidth, MainWindow.DesignMinHeight);
         var (window, vm) = OpenMain(fitted.MinWidth, fitted.MinHeight, fitted.Zoom);
         try
         {
-            vm.ProviderWarning = string.Empty;
-            vm.SwitchTargetOpenCode = true; // the hint shows while Codex or OpenCode is the target
+            vm.SwitchTargetOpenCode = true;
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
-            var boxes = window.GetVisualDescendants().OfType<RadioButton>().Where(c => c.IsEffectivelyVisible && c.Content is string).ToList();
-            Assert.Equal(new[] { true }, boxes.Where(c => (string?)c.Content == "OpenCode").Select(c => c.IsChecked == true).ToArray());
-            Assert.Equal(new[] { "Codex", "dsh", "OpenCode", "OMP", "Pi" }, boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "OMP" or "Pi").Select(c => (string)c.Content!).ToArray());
-            Assert.Equal(1, boxes.Count(c => c.IsChecked == true && (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "OMP" or "Pi"));
-            // Each box: the dot sits above the program's name.
-            foreach (var box in boxes.Where(c => (string?)c.Content is "dsh" or "Codex" or "OpenCode" or "OMP" or "Pi"))
+            var boxes = window.GetVisualDescendants().OfType<RadioButton>().Where(c => c.IsEffectivelyVisible && c.GroupName == "SwitchTarget")
+                .OrderBy(c => c.TranslatePoint(default, window)!.Value.Y).ToArray();
+            Assert.Equal(new[] { "Codex", "OpenCode", "Pi", "OMP", "Hermes" }, boxes.Select(c => AutomationProperties.GetName(c)));
+            Assert.Same(boxes[1], Assert.Single(boxes, c => c.IsChecked == true));
+            Assert.All(boxes, box =>
             {
-                var dot = box.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Ellipse>().First();
-                var name = box.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == (string)box.Content!);
-                Assert.True(name.TranslatePoint(new Point(0, 0), window)!.Value.Y >= dot.TranslatePoint(new Point(0, dot.Bounds.Height), window)!.Value.Y - 0.5);
-            }
-            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == vm.TargetHint && t.Text!.Length > 0);
+                Assert.NotNull(Assert.IsType<Image>(box.Content).Source);
+                Assert.True(box.Bounds.Height >= 30 && box.Bounds.Width >= 30);
+                var tip = Assert.IsType<StackPanel>(ToolTip.GetTip(box));
+                var title = Assert.IsType<TextBlock>(tip.Children[0]);
+                Assert.StartsWith(AutomationProperties.GetName(box), title.Text);
+                Assert.Equal(FontWeight.Bold, title.FontWeight);
+                Assert.Contains(tip.Children.Skip(1), c => c is TextBlock { Text.Length: > 0 });
+            });
+            var settings = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Command, vm.OpenSettingsCommand));
+            Assert.Equal(boxes[^1].Bounds.Size, settings.Bounds.Size);
+            Assert.Equal(boxes[^1].TranslatePoint(default, window)!.Value.X, settings.TranslatePoint(default, window)!.Value.X, 2);
+            Assert.True(settings.TranslatePoint(default, window)!.Value.Y > boxes[^1].TranslatePoint(default, window)!.Value.Y);
+            var add = window.FindControl<Button>("AddMenuButton")!;
+            Assert.Same(add, Assert.Single(add.GetVisualParent<StackPanel>()!.Children));
             LayoutProbe.AssertClean(window);
         }
         finally { window.Close(); }
@@ -225,19 +371,19 @@ public sealed class CompactLayoutTests : IDisposable
                 {
                     Key = id, CredentialId = id, Kind = AccountKind.Codex, Label = id + "@example.test", Plan = plan,
                     Status = "就绪", StatusCode = "Ready", SubscriptionExpires = expires,
-                }, vm) { ResetCreditsText = "重置×1" });
+                }, vm) { HasResetCredits = true, ResetCreditsText = "×1" });
             }
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
 
             Assert.Equal(new[] { "9天", "23小时", "44分" }, vm.Accounts.Select(a => a.SubscriptionDaysText).ToArray());
-            var resets = window.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible && (b.Content as string) == "重置×1").ToList();
+            var resets = window.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible && Equals(b.Content, "×1")).ToList();
             Assert.Equal(3, resets.Count);
             double Mid(Visual v) => v.TranslatePoint(new Point(0, v.Bounds.Height / 2), window)!.Value.Y;
             foreach (var reset in resets)
             {
-                var cell = reset.GetVisualParent<Grid>()!;
-                var badge = cell.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text is "team" or "team 高级");
+                var cell = reset.GetVisualParent<StackPanel>()!;
+                var badge = cell.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text is "Team" or "TeamPro" || t.Text?.StartsWith("Team") == true);
                 Assert.InRange(Math.Abs(Mid(reset) - Mid(badge)), 0, 1.5); // same line
             }
             var lefts = resets.Select(b => b.TranslatePoint(new Point(0, 0), window)!.Value.X).ToList();
@@ -248,29 +394,36 @@ public sealed class CompactLayoutTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void TheTargetIsOneOfFourRadioButtonsStartingOnCodex()
+    public void OnlyOneTargetCanBeSelectedAndMultiAccountTargetsDoNotOfferSwitching()
     {
         var (window, vm) = OpenMain(MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 1.0);
         try
         {
-            RadioButton Box(string name) => window.GetVisualDescendants().OfType<RadioButton>().Single(c => (string?)c.Content == name);
+            RadioButton Box(string name) => window.GetVisualDescendants().OfType<RadioButton>().Single(c => AutomationProperties.GetName(c) == name);
             Assert.True(Box("Codex").IsChecked); // a first run starts on Codex
 
-            Box("Codex").IsChecked = false; // nothing may leave all four empty
+            Box("Codex").IsChecked = false; // The target group cannot be left empty.
             Dispatcher.UIThread.RunJobs();
             Assert.True(Box("Codex").IsChecked);
             Assert.True(vm.SwitchTargetCodex);
 
-            Box("dsh").IsChecked = true;
-            Dispatcher.UIThread.RunJobs();
-            Assert.Equal(new[] { false, true, false, false }, new[] { Box("Codex"), Box("dsh"), Box("OpenCode"), Box("Pi") }.Select(c => c.IsChecked == true).ToArray());
-            Assert.Equal(SwitchTarget.Dsh, vm.SelectedSwitchTarget);
+            foreach (var (label, target) in new[] { ("Pi", SwitchTarget.Pi), ("OpenCode", SwitchTarget.OpenCode), ("OMP", SwitchTarget.Omp), ("Hermes", SwitchTarget.Hermes) })
+            {
+                Box(label).IsChecked = true;
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(target, vm.SelectedSwitchTarget);
+                Assert.Same(Box(label), Assert.Single(window.GetVisualDescendants().OfType<RadioButton>(),
+                    box => box.GroupName == "SwitchTarget" && box.IsChecked == true));
+            }
+            Assert.All(vm.Accounts, row => Assert.False(row.CanSwitch));
+            Assert.DoesNotContain(window.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "切换"));
 
-            Box("Pi").IsChecked = true;
+            Box("Codex").IsChecked = true;
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal(new[] { false, false, false, true }, new[] { Box("Codex"), Box("dsh"), Box("OpenCode"), Box("Pi") }.Select(c => c.IsChecked == true).ToArray());
-            Assert.Equal(SwitchTarget.Pi, vm.SelectedSwitchTarget);
-            Assert.True(vm.SwitchTargetPi);
+            Assert.All(vm.Accounts.Where(row => row.IsCodex), row => Assert.True(row.CanSwitch));
+            Assert.All(vm.Accounts.Where(row => row.IsApi), row => Assert.False(row.CanSwitch));
+            var current = Assert.Single(vm.Accounts, r => r.IsCurrent);
+            Assert.Contains(window.GetVisualDescendants().OfType<Button>(), b => b.DataContext == current && b.IsEffectivelyVisible && Equals(b.Content, "切换"));
         }
         finally { window.Close(); }
     }
@@ -320,19 +473,6 @@ public sealed class CompactLayoutTests : IDisposable
     }
 
     // ---- dialogs -------------------------------------------------------------------------------
-
-    private static ModelReference Ref(string entry, string provider, string model, bool list, bool editable = true)
-        => new()
-        {
-            EntryId = entry, Label = ReferenceScanner.LabelFor(entry), Provider = provider, Model = model, Dangling = true,
-            IsListItem = list, Editable = editable, Removable = editable && list, Path = editable ? new[] { "0", "config" } : Array.Empty<string>(),
-        };
-
-    private static readonly ProviderChoice[] Choices =
-    {
-        new("api-1", LongProvider, new[] { "deepseek-v4.1-flash", "deepseek-v4-pro", "model-12-with-a-very-long-identifier-0123456789" }),
-        new("api-2", LongGateway, new[] { "gw-a", "gw-b" }),
-    };
 
     /// <summary>The limits <see cref="DialogWindowBounds.Fit"/> applies on a 1368x768 work area at the given display scale.</summary>
     private static void ApplyLimits(Window dialog, double scaling, double minWidth = DialogWindowBounds.DefaultMinWidth, double minHeight = DialogWindowBounds.DefaultMinHeight)
@@ -389,32 +529,7 @@ public sealed class CompactLayoutTests : IDisposable
 
             await CheckDialog<SettingsDialog>(owner, scaling, () => SettingsDialog.ShowAsync(owner, new SettingsInput
             {
-                DetectedProfiles = new[] { "desktop", "tauri" }, CodexHome = "/home/some.very.long.user.name/work/projects/another-long-directory/.codex-home-for-layout", OpenCodeCliPath = "/home/some.very.long.user.name/.local/share/ai.opencode.desktop/cli/1.2.3/opencode-cli", WebDavUrl = "https://dav.example.test/dav/", WebDavUsername = "user", WebDavPasswordStored = true,
-            }));
-
-            await CheckDialog<ReferenceGuardDialog>(owner, scaling, () => ReferenceGuardDialog.ShowAsync(owner, new ReferenceGuardInput
-            {
-                Title = "删除前确认引用", Heading = "删除供应商“" + LongProvider + "”：dsh 的设置还在引用它（4 处）",
-                References = new[]
-                {
-                    Ref("agent-default-model", "api-1", "deepseek-v4.1-flash", false),
-                    Ref("subagent-model-selection-settings", "api-1", "deepseek-v4-pro", true),
-                    Ref("subagent-model-selection-settings", "api-1", "model-12-with-a-very-long-identifier-0123456789", true),
-                    Ref("builtin-layer", "api-1", "x", false, editable: false),
-                },
-                Choices = Choices, CanRemoveItems = true,
-            }));
-
-            await CheckDialog<ReferenceRepairDialog>(owner, scaling, () => ReferenceRepairDialog.ShowAsync(owner, new ReferenceRepairInput
-            {
-                References = new[]
-                {
-                    Ref("agent-default-model", "ghost-provider", "ghost-model-1", false),
-                    Ref("subagent-model-selection-settings", "ghost-provider", "ghost-model-with-a-long-name-0123456789", true),
-                    Ref("builtin-layer", "ghost-provider", "x", false, editable: false),
-                },
-                Choices = Choices, Backups = new Dictionary<string, string>(),
-                Note = "这些引用指向已不存在的供应商。可以改用现有的供应商 / 模型，或者在有备份时恢复被删除的供应商。",
+                CodexHome = "/home/some.very.long.user.name/work/projects/another-long-directory/.codex-home-for-layout", OpenCodeCliPath = "/home/some.very.long.user.name/.local/share/ai.opencode.desktop/cli/1.2.3/opencode-cli", WebDavUrl = "https://dav.example.test/dav/", WebDavUsername = "user", WebDavPasswordStored = true,
             }));
 
             await CheckDialog<ResetCreditsDialog>(owner, scaling, () => ResetCreditsDialog.ShowAsync(owner, new ResetCreditsInput
@@ -483,12 +598,13 @@ public sealed class CompactLayoutTests : IDisposable
     public void TheSmallerDesignMinimumZoomsLessOnASmallHighScaleScreen()
     {
         var old = DialogWindowBounds.FitMainBounds(1368, 768, 1.75, 1000, 560, 1140, 720);
-        var now = DialogWindowBounds.FitMainBounds(1368, 768, 1.75, MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 980, 620);
+        var now = DialogWindowBounds.FitMainBounds(1368, 768, 1.75, MainWindow.DesignMinWidth, MainWindow.DesignMinHeight, 860, 480);
 
         Assert.True(now.Zoom > old.Zoom + 0.1, $"zoom {old.Zoom:0.000} -> {now.Zoom:0.000}");
-        Assert.True(MainWindow.DesignMinWidth <= 860 && MainWindow.DesignMinHeight <= 480);
-        Assert.Equal(new AppSettings().WindowWidth, 980);
-        Assert.Equal(new AppSettings().WindowHeight, 620);
+        Assert.Equal(860, MainWindow.DesignMinWidth);
+        Assert.Equal(480, MainWindow.DesignMinHeight);
+        Assert.Equal(MainWindow.DesignMinWidth, new AppSettings().WindowWidth);
+        Assert.Equal(MainWindow.DesignMinHeight, new AppSettings().WindowHeight);
     }
 
     [Fact]
@@ -515,11 +631,10 @@ public sealed class CompactLayoutTests : IDisposable
         public Task<string?> PickOpenFileAsync(string title, string suggestedName) => Task.FromResult<string?>(null);
         public Task<string?> PickSaveFileAsync(string title, string suggestedName) => Task.FromResult<string?>(null);
         public Task<ApiConfigResult?> ShowApiConfigAsync(ApiConfigInput input) => Task.FromResult<ApiConfigResult?>(null);
-        public Task<AccountAddResult?> ShowAddAccountAsync(AppServices services) => Task.FromResult<AccountAddResult?>(null);
+        public Task<AccountAddResult?> ShowAddAccountAsync(AppServices services, bool api) => Task.FromResult<AccountAddResult?>(null);
+        public Task<CodexSwitchChoice> ChooseCodexSwitchAsync(CodexSwitchInput input) => Task.FromResult(CodexSwitchChoice.Cancel);
         public Task<bool> ShowResetCreditsAsync(ResetCreditsInput input) => Task.FromResult(false);
         public Task<SettingsResult?> ShowSettingsAsync(SettingsInput input) => Task.FromResult<SettingsResult?>(null);
-        public Task<ReferenceGuardResult?> ShowReferenceGuardAsync(ReferenceGuardInput input) => Task.FromResult<ReferenceGuardResult?>(null);
-        public Task<IReadOnlyList<RepairChoice>?> ShowReferenceRepairAsync(ReferenceRepairInput input) => Task.FromResult<IReadOnlyList<RepairChoice>?>(null);
     }
 
     private sealed class FakeAddServices : IAddAccountServices

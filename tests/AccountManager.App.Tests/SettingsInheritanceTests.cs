@@ -14,11 +14,10 @@ public class SettingsInheritanceTests : IDisposable
         var shared = PathFor("user");
         new SettingsStore(PathFor("old-release"), shared).Save(new AppSettings
         {
-            AutoRefreshMinutes = 7, AutoSwitchAccount = true,
+            AutoRefreshMinutes = 7,
             WebDavPassword = "protected-password-placeholder",
         });
         var inherited = new SettingsStore(PathFor("new-release"), shared).Load();
-        Assert.True(inherited.AutoSwitchAccount);
         Assert.Equal(7, inherited.AutoRefreshMinutes);
         Assert.Equal("protected-password-placeholder", inherited.WebDavPassword);
         Assert.True(File.Exists(PathFor("new-release")));
@@ -47,19 +46,51 @@ public class SettingsInheritanceTests : IDisposable
     }
 
     [Fact]
-    public void SettingsFilesWithRemovedCliAndProxyFieldsStillLoad()
+    public void RemovedSettingsAreIgnoredAndNotResaved()
     {
         var path = PathFor("portable");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path,
             "{\"CliPath\":\"/usr/bin/some-cli\",\"UseSystemProxy\":true,\"DshHome\":\"/tmp/h\",\"DshProfile\":\"tauri\","
-            + "\"ProxyUrl\":\"http://127.0.0.1:7890\",\"DesktopPath\":\"/opt/x\",\"AutoRefreshMinutes\":8}");
+            + "\"AutoSwitchAccount\":true,\"ProxyUrl\":\"http://127.0.0.1:7890\",\"DesktopPath\":\"/opt/x\",\"AutoRefreshMinutes\":8}");
 
-        var settings = new SettingsStore(path).Load();
+        var store = new SettingsStore(path);
+        var settings = store.Load();
 
         Assert.Equal("/tmp/h", settings.DshHome);
         Assert.Equal("tauri", settings.DshProfile);
         Assert.Equal(8, settings.AutoRefreshMinutes);
+        store.Save(settings);
+        Assert.DoesNotContain("AutoSwitchAccount", File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData(AppearancePreference.Light)]
+    [InlineData(AppearancePreference.Dark)]
+    [InlineData(AppearancePreference.FollowSystem)]
+    public void SwitchingAppearanceSurvivesRestart(AppearancePreference appearance)
+    {
+        var store = new SettingsStore(PathFor("portable"));
+        var settings = new AppSettings { Appearance = AppearancePreference.Dark, AutoRefreshMinutes = 23 };
+        store.Save(settings);
+        settings.Appearance = appearance;
+        store.Save(settings);
+        var restored = store.Load();
+        Assert.Equal(appearance, restored.Appearance);
+        Assert.Equal(23, restored.AutoRefreshMinutes);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(",\"Appearance\":\"FutureTheme\"")]
+    public void LegacyAndUnknownAppearanceFollowSystemWithoutLosingOtherSettings(string field)
+    {
+        var path = PathFor("portable");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "{\"AutoRefreshMinutes\":17" + field + "}");
+        var restored = new SettingsStore(path).Load();
+        Assert.Equal(AppearancePreference.FollowSystem, restored.Appearance);
+        Assert.Equal(17, restored.AutoRefreshMinutes);
     }
 
     public void Dispose()

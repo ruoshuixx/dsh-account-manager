@@ -1,19 +1,25 @@
 using AccountManager.Core.Dsh;
 using AccountManager.Core.Accounts;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 
 namespace AccountManager.App.Services;
 
-/// <summary>Small persisted user preferences (dsh home / profile override, auto-refresh, window size).</summary>
+public enum AppearancePreference
+{
+    FollowSystem,
+    Light,
+    Dark,
+}
+
+/// <summary>Persisted user preferences: target, auto-refresh, window size and sync.</summary>
 public sealed class AppSettings
 {
-    /// <summary>DSH_HOME override (null = <c>DSH_HOME</c> environment variable or <c>~/.dsh</c>).</summary>
+    /// <summary>Legacy source directory, read only for the one-time API migration.</summary>
     public string? DshHome { get; set; }
 
-    /// <summary>Profile under <c>profiles/</c> to edit (null = detect: desktop, tauri, then the first other).</summary>
+    /// <summary>Legacy profile, read only for the one-time API migration.</summary>
     public string? DshProfile { get; set; }
 
     /// <summary>CODEX_HOME override for the Codex CLI's auth.json (null = <c>CODEX_HOME</c> environment variable or <c>~/.codex</c>).</summary>
@@ -25,8 +31,11 @@ public sealed class AppSettings
     /// <summary>pi's agent directory; null = <c>PI_CODING_AGENT_DIR</c>, else <c>~/.pi/agent</c>.</summary>
     public string? PiAgentDir { get; set; }
 
-    /// <summary>The one program a switch writes to: dsh, Codex (auth.json) or OpenCode. A first run starts on Codex.</summary>
-    [JsonConverter(typeof(JsonStringEnumConverter))]
+    /// <summary>Hermes profile directory override; null uses HERMES_HOME or the platform default.</summary>
+    public string? HermesHome { get; set; }
+
+    /// <summary>The selected client. Removed and unknown targets fall back to Codex.</summary>
+    [JsonConverter(typeof(SwitchTargetConverter))]
     public SwitchTarget SwitchTarget { get; set; } = SwitchTarget.Codex;
 
     /// <summary>
@@ -35,27 +44,23 @@ public sealed class AppSettings
     /// </summary>
     public bool? SwitchCodexCliToo { get; set; }
 
-    /// <summary>API provider ids this tool wrote into OpenCode (only these are removed again when dsh no longer has them).</summary>
-    public List<string> SharedOpenCodeApis { get; set; } = new();
-
     /// <summary>API provider ids this tool wrote into Codex's config.toml (same rule).</summary>
     public List<string> SharedCodexApis { get; set; } = new();
 
-    /// <summary>API provider ids this tool wrote into pi's models.json and auth.json (same rule).</summary>
+    /// <summary>API provider ids explicitly imported into OMP by the manager.</summary>
     public List<string> SharedOmpApis { get; set; } = new();
-    public List<string> SharedPiApis { get; set; } = new();
 
-    /// <summary>dsh provider ids this tool copied into other dsh profiles (e.g. the CLI's <c>cli</c>), per profile; same rule.</summary>
-    public Dictionary<string, List<string>> MirroredDshProviders { get; set; } = new();
+    /// <summary>API ids explicitly shared to each Hermes profile, keyed by its resolved home.</summary>
+    public Dictionary<string, List<string>> SharedHermesApis { get; set; } = new();
+
+    [JsonConverter(typeof(AppearancePreferenceConverter))]
+    public AppearancePreference Appearance { get; set; } = AppearancePreference.FollowSystem;
 
     public int AutoRefreshMinutes { get; set; } = 5;
 
-    /// <summary>When true, low quota on the active Codex account triggers polling and an automatic switch.</summary>
-    public bool AutoSwitchAccount { get; set; }
+    public double WindowWidth { get; set; } = 860;
 
-    public double WindowWidth { get; set; } = 980;
-
-    public double WindowHeight { get; set; } = 620;
+    public double WindowHeight { get; set; } = 480;
 
     public bool LogExpanded { get; set; }
 
@@ -66,6 +71,43 @@ public sealed class AppSettings
 
     /// <summary>App password wrapped with <c>SecretProtector</c> (never stored in plaintext).</summary>
     public string? WebDavPassword { get; set; }
+}
+
+internal sealed class AppearancePreferenceConverter : JsonConverter<AppearancePreference>
+{
+    public override AppearancePreference Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String &&
+            Enum.TryParse<AppearancePreference>(reader.GetString(), ignoreCase: true, out var value) && Enum.IsDefined(value))
+            return value;
+
+        // A newer or malformed preference must not cause unrelated settings to be discarded.
+        reader.Skip();
+        return AppearancePreference.FollowSystem;
+    }
+
+    public override void Write(Utf8JsonWriter writer, AppearancePreference value, JsonSerializerOptions options)
+        => writer.WriteStringValue(value.ToString());
+}
+
+internal sealed class SwitchTargetConverter : JsonConverter<SwitchTarget>
+{
+    internal static SwitchTarget SupportedOrDefault(SwitchTarget target)
+        => target is SwitchTarget.Codex or SwitchTarget.Omp or SwitchTarget.OpenCode or SwitchTarget.Pi or SwitchTarget.Hermes
+            ? target : SwitchTarget.Codex;
+
+    public override SwitchTarget Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String && Enum.TryParse<SwitchTarget>(reader.GetString(), ignoreCase: true, out var target))
+            return SupportedOrDefault(target);
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var value))
+            return SupportedOrDefault((SwitchTarget)value);
+        reader.Skip();
+        return SwitchTarget.Codex;
+    }
+
+    public override void Write(Utf8JsonWriter writer, SwitchTarget value, JsonSerializerOptions options)
+        => writer.WriteStringValue(SupportedOrDefault(value).ToString());
 }
 
 public sealed class SettingsStore
@@ -131,14 +173,8 @@ public sealed class SettingsStore
         try
         {
             if (!File.Exists(path)) { return null; }
-            var text = File.ReadAllText(path);
-            var settings = JsonSerializer.Deserialize<AppSettings>(text, Options);
-            if (settings is not null)
-            {
-                settings.SwitchCodexCliToo = null;
-                // Settings from before the switch target (0.1.x) always switched dsh: keep that, Codex is for a first run.
-                if (JsonNode.Parse(text) is JsonObject o && !o.ContainsKey(nameof(SwitchTarget))) { settings.SwitchTarget = SwitchTarget.Dsh; }
-            }
+            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), Options);
+            if (settings is not null) { settings.SwitchCodexCliToo = null; }
 
             return settings;
         }

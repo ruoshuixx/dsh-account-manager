@@ -7,6 +7,11 @@
         WindowStartupLocation="CenterOwner"
         Icon="avares://DshAccountManager/Assets/app.ico"
         Title="重置用量">
+  <Window.Styles>
+    <Style Selector="Border.credit.success TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource AvailableCreditTextBrush}" />
+    </Style>
+  </Window.Styles>
   <!-- The credit list scrolls (and the whole window stays inside the work area) when there is little room. -->
   <Grid Margin="16,12,16,14" RowDefinitions="Auto,*,Auto">
     <StackPanel Spacing="6">
@@ -25,10 +30,8 @@
           <DataTemplate x:DataType="views:ResetCreditRow">
             <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,5">
               <Grid ColumnDefinitions="Auto,*,Auto">
-                <Border Grid.Column="0" CornerRadius="6" Padding="7,1" VerticalAlignment="Center"
-                        Background="{Binding StatusBackground}">
-                  <TextBlock Text="{Binding StatusText}" FontSize="11" FontWeight="SemiBold"
-                             Foreground="{Binding StatusForeground}" />
+                <Border Grid.Column="0" Classes="chip credit" Classes.plan="{Binding !IsAvailable}" Classes.success="{Binding IsAvailable}">
+                  <TextBlock Text="{Binding StatusText}" />
                 </Border>
                 <StackPanel Grid.Column="1" Margin="8,0" Spacing="1" VerticalAlignment="Center">
                   <TextBlock Text="{Binding GrantedText}" FontSize="12.5" TextTrimming="CharacterEllipsis" />

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:AccountManager.App.Services"
         x:Class="AccountManager.App.Views.SettingsDialog"
         Width="520" Height="540" MinWidth="380" MinHeight="260"
         SizeToContent="Manual" CanResize="True" SystemDecorations="Full"
@@ -7,12 +8,10 @@
         Icon="avares://DshAccountManager/Assets/app.ico"
         Title="设置">
   <Window.Resources>
-    <x:String x:Key="HomeHelp">留空自动使用环境变量 DSH_HOME 或 ~/.dsh。账号库与凭据都按这里定位；一般不需要填写。</x:String>
-    <x:String x:Key="ProfileHelp">留空自动检测：先 desktop（官方桌面版），再 tauri（dsh-tauri），再 profiles 下第一个其它档案。供应商配置写入该档案的 cordis.patch.yml，并在每次读取后同步到其它客户端档案（desktop / tauri / dsh 命令行的 cli）。</x:String>
     <x:String x:Key="CodexHomeHelp">切换目标选“Codex”时写入这里的 auth.json（Codex CLI 与桌面版共用；桌面版已打开时需重启才生效）。留空自动使用环境变量 CODEX_HOME 或 ~/.codex（Windows 为 %USERPROFILE%\.codex）。目录不存在时不会创建；凭据存在系统密钥环（cli_auth_credentials_store = keyring）时不处理。</x:String>
     <x:String x:Key="OpenCodeHelp">切换目标选“OpenCode”时通过 OpenCode 的命令行（opencode api）写入账号。留空自动检测桌面版附带的 CLI；检测失败时可手动选择 opencode 或 opencode-cli 可执行文件。</x:String>
-    <x:String x:Key="RefreshHelp">自动刷新查询当前 Codex 账号；启动时会读取账号并查询一轮。列表勾选只影响手动刷新。开启自动切号后会定期检查全部 Codex 账号。</x:String>
-    <x:String x:Key="SwitchHelp">按额度消耗速度提前切号，预留 5 小时窗口 5%、周窗口 2%；优先同团队及有余额的账号，已耗尽账号不参与。额度偏低时自动缩短查询间隔。</x:String>
+    <x:String x:Key="HermesHomeHelp">要写入的 Hermes 主目录或档案目录。留空使用 HERMES_HOME 或系统默认目录（Linux：~/.hermes，Windows：%LOCALAPPDATA%\hermes）。只导入 Codex 订阅登录。</x:String>
+    <x:String x:Key="RefreshHelp">按固定间隔查询当前订阅账号的额度；没有当前订阅账号时查询列表中的订阅账号。不会切换账号。</x:String>
     <x:String x:Key="WebDavHelp">上传把主界面勾选的账号导出为带时间戳的 JSON；下载取最新文件进入导入预览。请使用 HTTPS 和可信服务端。坚果云等需要第三方应用密码，不要填写登录密码。</x:String>
   </Window.Resources>
   <Grid Margin="16,12,16,14" RowDefinitions="Auto,*,Auto">
@@ -20,15 +19,19 @@
     <ScrollViewer x:Name="SettingsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
       <StackPanel Spacing="7" Margin="0,0,8,4">
+        <TextBlock Text="外观" FontWeight="SemiBold" />
+        <StackPanel x:Name="AppearanceChoices" Orientation="Horizontal" Spacing="12">
+          <RadioButton Content="跟随系统" Tag="{x:Static services:AppearancePreference.FollowSystem}" IsChecked="True" IsCheckedChanged="OnAppearanceChanged" />
+          <RadioButton Content="浅色" Tag="{x:Static services:AppearancePreference.Light}" IsCheckedChanged="OnAppearanceChanged" />
+          <RadioButton Content="深色" Tag="{x:Static services:AppearancePreference.Dark}" IsCheckedChanged="OnAppearanceChanged" />
+        </StackPanel>
+        <Separator Margin="0,2" />
         <StackPanel Orientation="Horizontal" Spacing="6">
           <TextBlock Text="自动刷新（分钟）" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <Button Classes="help" Content="ⓘ" ToolTip.Tip="{StaticResource RefreshHelp}" Click="OnHelp" />
+          <Button x:Name="RefreshHelpButton" Classes="help" Content="ⓘ" ToolTip.Tip="{StaticResource RefreshHelp}" Click="OnHelp" />
         </StackPanel>
-        <WrapPanel>
-          <NumericUpDown x:Name="IntervalBox" Minimum="1" Maximum="240" Increment="1" FormatString="0" Width="120" Margin="0,0,12,0" />
-          <CheckBox x:Name="AutoSwitchBox" Content="自动切换账号" VerticalAlignment="Center"
-                    ToolTip.Tip="{StaticResource SwitchHelp}" />
-        </WrapPanel>
+        <NumericUpDown x:Name="IntervalBox" Minimum="1" Maximum="240" Increment="1" FormatString="0"
+                       Width="120" HorizontalAlignment="Left" />
 
         <Separator Margin="0,2" />
         <StackPanel Orientation="Horizontal" Spacing="6">
@@ -48,22 +51,7 @@
         <TextBlock Classes="subtitle" Text="账号 JSON 含明文令牌 / 密钥，请只同步到可信服务端。" TextWrapping="Wrap" />
 
         <Separator Margin="0,2" />
-        <StackPanel Orientation="Horizontal" Spacing="6">
-          <TextBlock Text="DSH 主目录" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <Button Classes="help" Content="ⓘ" ToolTip.Tip="{StaticResource HomeHelp}" Click="OnHelp" />
-        </StackPanel>
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBox x:Name="HomeBox" Watermark="自动（DSH_HOME 或 ~/.dsh）" ToolTip.Tip="{StaticResource HomeHelp}" />
-          <Button Grid.Column="1" Classes="toolbar" Content="浏览…" Click="OnBrowse" Margin="8,0,0,0" />
-        </Grid>
-        <StackPanel Orientation="Horizontal" Spacing="6">
-          <TextBlock Text="配置档案" FontWeight="SemiBold" VerticalAlignment="Center" />
-          <Button Classes="help" Content="ⓘ" ToolTip.Tip="{StaticResource ProfileHelp}" Click="OnHelp" />
-        </StackPanel>
-        <TextBox x:Name="ProfileBox" Watermark="自动检测" ToolTip.Tip="{StaticResource ProfileHelp}" />
-        <TextBlock x:Name="ProfileHint" Classes="subtitle" TextWrapping="Wrap" />
-
-        <Separator Margin="0,2" />
+        <TextBlock Text="程序位置（留空自动检测）" FontWeight="SemiBold" />
         <StackPanel Orientation="Horizontal" Spacing="6">
           <TextBlock Text="Codex 主目录" FontWeight="SemiBold" VerticalAlignment="Center" />
           <Button Classes="help" Content="ⓘ" ToolTip.Tip="{StaticResource CodexHomeHelp}" Click="OnHelp" />
@@ -73,14 +61,29 @@
           <Button Grid.Column="1" Classes="toolbar" Content="浏览…" Click="OnBrowseCodex" Margin="8,0,0,0" />
         </Grid>
 
-        <Separator Margin="0,2" />
         <StackPanel Orientation="Horizontal" Spacing="6">
-          <TextBlock Text="OpenCode 命令路径" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock Text="OpenCode 命令" FontWeight="SemiBold" VerticalAlignment="Center" />
           <Button Classes="help" Content="ⓘ" ToolTip.Tip="{StaticResource OpenCodeHelp}" Click="OnHelp" />
         </StackPanel>
         <Grid ColumnDefinitions="*,Auto">
           <TextBox x:Name="OpenCodeCliBox" Watermark="自动检测" ToolTip.Tip="{StaticResource OpenCodeHelp}" />
           <Button Grid.Column="1" Classes="toolbar" Content="浏览…" Click="OnBrowseOpenCode" Margin="8,0,0,0" />
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="Hermes 主目录" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <Button Classes="help" Content="ⓘ" ToolTip.Tip="{StaticResource HermesHomeHelp}" Click="OnHelp" />
+        </StackPanel>
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox x:Name="HermesHomeBox" Watermark="自动（HERMES_HOME 或系统默认目录）" ToolTip.Tip="{StaticResource HermesHomeHelp}" />
+          <Button Grid.Column="1" Classes="toolbar" Content="浏览…" Click="OnBrowseHermes" Margin="8,0,0,0" />
+        </Grid>
+
+        <Separator Margin="0,2" />
+        <TextBlock Text="更新" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock x:Name="VersionText" Classes="subtitle" VerticalAlignment="Center" />
+          <Button x:Name="CheckUpdatesButton" Grid.Column="1" Classes="toolbar" Content="检查更新" />
         </Grid>
 
       </StackPanel>

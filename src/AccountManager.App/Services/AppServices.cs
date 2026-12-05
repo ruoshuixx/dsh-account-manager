@@ -4,6 +4,7 @@ using AccountManager.Core.Dsh;
 using AccountManager.Core.Actions;
 using AccountManager.Core.Export;
 using AccountManager.Core.Import;
+using AccountManager.Core.Hermes;
 using AccountManager.Core.Json;
 using AccountManager.Core.Logging;
 using AccountManager.Core.Models;
@@ -19,33 +20,41 @@ namespace AccountManager.App.Services;
 /// Composition root: builds every core service once and exposes the small set of
 /// operations the UI needs.
 /// </summary>
-public sealed class AppServices : IAddAccountServices
+public sealed partial class AppServices : IAddAccountServices
 {
-    /// <param name="settings">User preferences (DSH home / profile overrides, intervals, WebDAV).</param>
+    /// <param name="settings">User preferences (client locations, refresh, WebDAV).</param>
     /// <param name="appDataDirectory">Test seam: where the account vault and the local mirror live.</param>
     /// <param name="log">Test seam: an already-built log.</param>
     /// <param name="backupDirectory">Test seam: where the encrypted backups go.</param>
     /// <param name="openCodeApi">Test seam: stands in for the OpenCode CLI, so no real OpenCode is ever run.</param>
     /// <param name="vault">Test seam: a vault with its own encryption, so no real key store is used.</param>
     /// <param name="backups">Test seam: a backup service with its own encryption.</param>
-    public AppServices(AppSettings settings, string? appDataDirectory = null, AppLog? log = null, string? backupDirectory = null, IOpenCodeCredentialApi? openCodeApi = null, AccountVault? vault = null, BackupService? backups = null, IOpenCodeConfigFile? openCodeConfig = null, ICodexDesktopApp? codexDesktop = null)
+    /// <param name="ompStore">Test seam: an OMP store using an isolated CLI.</param>
+    /// <param name="hermesExecutable">Test seam: an isolated Hermes CLI.</param>
+    public AppServices(AppSettings settings, string? appDataDirectory = null, AppLog? log = null, string? backupDirectory = null, IOpenCodeCredentialApi? openCodeApi = null, AccountVault? vault = null, BackupService? backups = null, IOpenCodeConfigFile? openCodeConfig = null, ICodexDesktopApp? codexDesktop = null, AccountManager.Core.Pi.OmpStore? ompStore = null, string? hermesExecutable = null)
     {
         Settings = settings;
+        Settings.SwitchTarget = SwitchTargetConverter.SupportedOrDefault(Settings.SwitchTarget);
         Secrets = new SecretRegistry();
         LogDirectory = PortablePaths.Logs;
         Log = log ?? new AppLog(Secrets, LogDirectory);
 
-        Home = ResolveHome(settings);
         Vault = vault ?? new AccountVault(appDataDirectory ?? AccountVault.DefaultDirectory());
+        var local = LocalProviderStorage.Resolve(Vault.Directory);
+        if ((appDataDirectory is null && vault is null) || !string.IsNullOrWhiteSpace(settings.DshHome))
+        {
+            try { LocalProviderStorage.Migrate(local, settings); }
+            catch (Exception ex) when (ex is DshException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                MigrationWarning = "旧版 API 配置未能迁移；原文件未修改。";
+                Log.Warn(MigrationWarning + " " + Secrets.Redact(ex.Message));
+            }
+        }
         CodexDesktop = codexDesktop ?? new CodexDesktopApp(Vault.Directory);
         Backups = backups ?? (backupDirectory is null ? new BackupService() : new BackupService(backupDirectory));
         Subscriptions = new SubscriptionStore(Vault.Directory, Log);
         CodexCli = new CodexCliAuthStore(() => Settings.CodexHome, Backups);
-        Verifier = new DshRuntimeVerifier();
-        Backend = new DshBackend(Home, Vault, Secrets, Subscriptions, Log, Verifier)
-        {
-            SelectedTarget = () => Settings.SwitchTarget,
-        };
+        Backend = new DshBackend(local, Vault, Secrets, Subscriptions, Log, localOnly: true);
         OpenCodeCli = new OpenCodeCli(new OpenCodeCliOptions { CliPath = settings.OpenCodeCliPath }, Secrets, Log);
         var openCodeCredentials = openCodeApi ?? new OpenCodeApi(OpenCodeCli, Secrets);
         OpenCodeAccounts = new OpenCodeAccountStore(openCodeCredentials, Secrets, Log, Backups);
@@ -53,18 +62,15 @@ public sealed class AppServices : IAddAccountServices
         // Tests (an app-data directory given) never look at the real ~/.pi: an unset directory points into their own folder.
         var testPiDir = appDataDirectory is null ? null : Path.Combine(appDataDirectory, "pi-agent");
         Pi = new AccountManager.Core.Pi.PiAuthStore(Backups, dirOverride: () => Settings.PiAgentDir ?? testPiDir);
-        var omp = _omp = appDataDirectory is null ? new AccountManager.Core.Pi.OmpStore(Backups) : null;
+        var omp = _omp = ompStore ?? (appDataDirectory is null ? new AccountManager.Core.Pi.OmpStore(Backups) : null);
+        _openCodeVersion = openCodeApi is null ? OpenCodeCli.GetVersionAsync : null;
         Share = new ApiShareService(Backend, CodexApi, openCodeCredentials, _targetConfig = openCodeConfig ?? new OpenCodeConfigFile(OpenCodeCli), Secrets, Log, Backups,
-            openCodeApi is null ? OpenCodeCli.GetVersionAsync : null, new AccountManager.Core.Pi.PiApiSync(Pi, Backups, Log), omp);
-        Mirror = new DshProfileMirror(() => Backend.Home, Backups, Log);
-        Targets = new SwitchTargets(Backend, Vault, CodexCli, OpenCodeAccounts, Secrets, Log, () => Settings.SwitchTarget, CodexApi, Pi, omp);
+            _openCodeVersion, new AccountManager.Core.Pi.PiApiSync(Pi, Backups, Log), omp);
+        _testHermesHome = appDataDirectory is null ? null : Path.Combine(appDataDirectory, "hermes");
+        _hermesExecutable = hermesExecutable;
+        Targets = new SwitchTargets(Backend, Vault, CodexCli, OpenCodeAccounts, Secrets, Log, () => Settings.SwitchTarget, CodexApi, Pi, omp, ResolveHermesStore);
         Backend.TargetRefresher = Targets.RefreshIfCurrentAsync;
-        References = new ReferenceService(Backend, Verifier, Backups, Secrets, Log);
-        SubagentRoutes = new SubagentRouteService(() => Backend.Home, Backups, Secrets, Log);
-        Backend.Subagents = SubagentRoutes;
-        CodexFast = new CodexFastService(() => Backend.Home, Backups, Secrets, Log, SubagentRoutes, null,
-            new CodexModelCatalogClient("dsh-account-manager/" + AppUpdateInfo.DisplayVersion), new CodexModelOwnership(Vault.Directory));
-        Backend.Fast = CodexFast;
+        _providerRestore = new ReferenceService(Backend, null, Backups, Secrets, Log);
         Mapper = new AccountMapper(Secrets);
         Snapshot = new AccountSnapshotService(Backend, Mapper, Secrets, Subscriptions, Targets);
         Switch = new SwitchService(Backend, Mapper, Targets);
@@ -75,9 +81,9 @@ public sealed class AppServices : IAddAccountServices
         ResetCredits = new ResetCreditService();
         Reset = new AccountResetService(Backend, ResetCredits, QuotaSelector, Secrets, Log);
 
-        Actions = new AccountActions(Backend, Backups, Secrets, Log, Mapper, References) { FastInstaller = CodexFast.Installer };
+        Actions = new AccountActions(Backend, Backups, Secrets, Log, Mapper);
         Export = new ExportService(Backend, Secrets, Log, Subscriptions);
-        Import = new ImportService(Backend, Backups, Secrets, Log, Subscriptions, References, SubagentRoutes, CodexFast);
+        Import = new ImportService(Backend, Backups, Secrets, Log, Subscriptions);
     }
 
     public AppSettings Settings { get; }
@@ -88,10 +94,11 @@ public sealed class AppServices : IAddAccountServices
 
     public AppLog Log { get; }
 
-    /// <summary>The resolved dsh home and profile currently in use.</summary>
-    public DshHome Home { get; private set; }
-
     public AccountVault Vault { get; }
+
+    public string? MigrationWarning { get; }
+
+    private readonly ReferenceService _providerRestore;
 
     public DshBackend Backend { get; }
 
@@ -103,48 +110,16 @@ public sealed class AppServices : IAddAccountServices
 
     public CodexApiConfig CodexApi { get; }
 
-    /// <summary>Keeps OpenCode's, Codex's and pi's API providers equal to dsh's.</summary>
+    /// <summary>Copies selected local API providers to the chosen client.</summary>
     public ApiShareService Share { get; }
-
-    /// <summary>
-    /// Writes dsh's API list into OpenCode and Codex and remembers what was written. Returns the notes worth showing
-    /// (a missing program is not one) and whether anything changed.
-    /// </summary>
-    public async Task<ShareResult> ShareApisAsync(CancellationToken ct = default)
-    {
-        var previous = new SharedState(Settings.SharedOpenCodeApis.ToList(), Settings.SharedCodexApis.ToList(), Settings.SharedPiApis.ToList(),Settings.SharedOmpApis.ToList());
-        var result = await Share.SyncAsync(previous, ct).ConfigureAwait(false);
-        Settings.SharedOpenCodeApis = result.State.OpenCode.ToList();
-        Settings.SharedCodexApis = result.State.Codex.ToList();
-        Settings.SharedOmpApis = result.State.Omp?.ToList() ?? new();
-        Settings.SharedPiApis = result.State.PiOrEmpty.ToList();
-
-        // The dsh CLI's own profile gets the same providers as the desktop profile.
-        var mirrored = Mirror.Sync(Settings.MirroredDshProviders.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value, StringComparer.Ordinal));
-        Settings.MirroredDshProviders = mirrored.State.ToDictionary(kv => kv.Key, kv => kv.Value.ToList(), StringComparer.Ordinal);
-        return mirrored.Notes.Count == 0 && !mirrored.Changed
-            ? result
-            : result with { Notes = result.Notes.Concat(mirrored.Notes).ToList(), Changed = result.Changed || mirrored.Changed };
-    }
 
     /// <summary>The Codex desktop app, restarted on request after a Codex switch.</summary>
     public ICodexDesktopApp CodexDesktop { get; }
 
-    /// <summary>Copies dsh's providers into the other client profiles (desktop / tauri / cli).</summary>
-    public DshProfileMirror Mirror { get; }
-
-    /// <summary>dsh, Codex and OpenCode as switch targets.</summary>
+    /// <summary>Account switching and refresh-token tracking across the supported clients.</summary>
     public SwitchTargets Targets { get; }
 
     public AccountManager.Core.Pi.PiAuthStore Pi { get; }
-
-    public DshRuntimeVerifier Verifier { get; }
-
-    public ReferenceService References { get; }
-
-    public SubagentRouteService SubagentRoutes { get; }
-
-    public CodexFastService CodexFast { get; }
 
     public BackupService Backups { get; }
 
@@ -174,28 +149,8 @@ public sealed class AppServices : IAddAccountServices
 
     public ImportService Import { get; }
 
-    private static DshHome ResolveHome(AppSettings settings) => DshHome.Resolve(settings.DshHome, settings.DshProfile);
-
-    /// <summary>Re-resolves the dsh home / profile after the settings changed and points the backend at it.</summary>
-    public void ApplyDshLocation()
-    {
-        Home = ResolveHome(Settings);
-        Backend.SetHome(Home);
-    }
-
     /// <summary>Points the OpenCode CLI at the path chosen in Settings (null = auto-detect).</summary>
     public void ApplyOpenCodeCliPath() => OpenCodeCli.SetCliPath(Settings.OpenCodeCliPath);
-
-    /// <summary>The status line shown next to the read button.</summary>
-    public string DshStatus
-    {
-        get
-        {
-            var mirrors = DshProfileMirror.Targets(Home);
-            return "DSH：" + Home.Root + " · 档案 " + Home.Profile + (Home.ProfileExists ? string.Empty : "（未找到）")
-                + (mirrors.Count == 0 ? string.Empty : "（供应商同步到 " + string.Join("、", mirrors) + "）");
-        }
-    }
 
     // ---- WebDAV sync (manual upload / download) ----------------------------
 
@@ -232,45 +187,16 @@ public sealed class AppServices : IAddAccountServices
     public Task<IReadOnlyList<SwitchTarget>> GetOtherTargetUsersAsync(string credentialId, CancellationToken ct = default)
         => Targets.GetOtherUsersAsync(credentialId, Settings.SwitchTarget, ct);
 
-    /// <summary>The vault ids of every account some other program than the selected target currently uses (auto-switch skips them).</summary>
-    public async Task<IReadOnlySet<string>> GetIdsUsedByOtherTargetsAsync(CancellationToken ct = default)
-        => (await Targets.GetUsedByOthersAsync(Settings.SwitchTarget, ct).ConfigureAwait(false)).Keys.ToHashSet(StringComparer.Ordinal);
-
-    public Task<DeleteResult> DeleteAsync(AccountRow row, CancellationToken ct = default)
-        => Actions.RemoveManagedAccountAsync(row.CredentialId, row.Provider, ct);
-
-    /// <summary>Deletes an account; an API provider that dsh's settings still refer to is resolved with <paramref name="resolution"/> first.</summary>
-    public Task<DeleteResult> DeleteAsync(AccountRow row, ReferenceResolution? resolution, CancellationToken ct = default)
-        => Actions.RemoveManagedAccountAsync(row.CredentialId, row.Provider, resolution, ct);
-
-    // ---- model references (health check, guard, repair, undo) ----
-
-    public Task<ReferenceScan> ScanReferencesAsync(CancellationToken ct = default) => References.ScanAsync(ct);
-
-    public Task<IReadOnlyList<ModelReference>> FindReferencesAsync(string providerId, IReadOnlyCollection<string>? models, CancellationToken ct = default)
-        => Actions.FindReferencesAsync(providerId, models, ct);
-
-    public Task<IReadOnlyList<ProviderChoice>> GetProviderChoicesAsync(string? excludeProviderId, CancellationToken ct = default)
-        => References.GetProviderChoicesAsync(excludeProviderId, ct);
-
-    /// <summary>The newest backup that contains each provider id (key = provider id), for "restore from backup".</summary>
-    public async Task<Dictionary<string, string>> FindBackupsAsync(IEnumerable<string> providerIds, CancellationToken ct = default)
+    public async Task<DeleteResult> DeleteAsync(AccountRow row, CancellationToken ct = default)
     {
-        var found = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var id in providerIds.Distinct(StringComparer.Ordinal))
-        {
-            var backups = await References.FindBackupsContainingAsync(id, ct: ct).ConfigureAwait(false);
-            if (backups.Count > 0) { found[id] = backups[0]; }
-        }
-
-        return found;
+        var result = await Actions.RemoveManagedAccountAsync(row.CredentialId, row.Provider, ct).ConfigureAwait(false);
+        if (result.Removed && result.Kind == AccountKind.Api && RemoveHermesApi(result.ProviderID) is { } warning)
+            result.Warning = string.IsNullOrEmpty(result.Warning) ? warning : result.Warning + "\n" + warning;
+        return result;
     }
 
     public Task RestoreProviderAsync(string backupPath, string providerId, CancellationToken ct = default)
-        => References.RestoreProviderAsync(backupPath, providerId, ct);
-
-    public Task<string> ApplyReferenceActionsAsync(IReadOnlyList<ReferenceAction> actions, CancellationToken ct = default)
-        => References.ApplyAsync(actions, ct);
+        => _providerRestore.RestoreProviderAsync(backupPath, providerId, ct);
 
     private readonly OfficialModelList _modelList = new();
 
@@ -297,34 +223,9 @@ public sealed class AppServices : IAddAccountServices
         return await _modelList.QueryAsync(url, JsonMerge.GetString(value, "key"), recommended, ct).ConfigureAwait(false);
     }
 
-    public async Task<ApiSaveResult> SaveApiAsync(AccountRow row, string displayName, string baseUrl, IReadOnlyList<string> models, string? newKey, CancellationToken ct = default)
-    {
-        var save = await Actions.UpdateManagedApiProviderAsync(row.CredentialId, row.Provider, displayName, baseUrl, models, newKey, ct).ConfigureAwait(false);
-        return await VerifyApiSaveAsync(save, OpenAiApiProtocol.PackageFor(OpenAiApiProtocol.UsesResponses(row.Definition?.Package))).ConfigureAwait(false);
-    }
-
-    public async Task<ApiSaveResult> SaveApiAsync(AccountRow row, string displayName, string baseUrl, IReadOnlyList<string> models, string? newKey, bool useResponses, CancellationToken ct = default)
-        => await SaveApiAsync(row, displayName, baseUrl, models, newKey, useResponses, null, ct).ConfigureAwait(false);
-
-    public async Task<ApiSaveResult> SaveApiAsync(AccountRow row, string displayName, string baseUrl, IReadOnlyList<string> models, string? newKey, bool useResponses, ReferenceResolution? resolution, CancellationToken ct = default)
-        => await SaveApiAsync(row, displayName, baseUrl, models, newKey, useResponses, resolution, null, ct).ConfigureAwait(false);
-
-    /// <param name="fast">The Fast twins of an official OpenAI provider: true writes them, false removes them, null leaves them.</param>
-    public async Task<ApiSaveResult> SaveApiAsync(AccountRow row, string displayName, string baseUrl, IReadOnlyList<string> models, string? newKey, bool useResponses, ReferenceResolution? resolution, bool? fast, CancellationToken ct = default)
-    {
-        var save = await Actions.UpdateManagedApiProviderAsync(row.CredentialId, row.Provider, displayName, baseUrl, models, newKey, useResponses, resolution, fast, ct).ConfigureAwait(false);
-        return await VerifyApiSaveAsync(save, OpenAiApiProtocol.PackageFor(useResponses)).ConfigureAwait(false);
-    }
-
-    private async Task<ApiSaveResult> VerifyApiSaveAsync(ApiSaveResult save, string expectedPackage)
-    {
-        if (!save.Updated || !save.Complete) { return save; }
-        // After a completed write, a read timeout/cancel is not a failed save. Never redo a write.
-        var runtime = await Backend.VerifyProviderAsync(save.ProviderID, expectedPackage).ConfigureAwait(false);
-        save.RuntimeVerified = runtime.State == ProviderRuntimeState.Applied;
-        save.Warning = runtime.Message;
-        return save;
-    }
+    public Task<ApiSaveResult> SaveApiAsync(AccountRow row, string displayName, string baseUrl, IReadOnlyList<string> models, string? newKey,
+        bool useResponses, bool fast, CancellationToken ct = default)
+        => Actions.UpdateManagedApiProviderAsync(row.CredentialId, row.Provider, displayName, baseUrl, models, newKey, useResponses, null, fast, ct);
 
     /// <summary>The OAuth client follows the platform's default proxy settings, like the quota queries do.</summary>
     public CodexOAuthService CreateOAuthService() => new(Secrets, useProxy: true);
@@ -335,45 +236,51 @@ public sealed class AppServices : IAddAccountServices
     public Task<AccountAddResult> SaveCodexAuthorizationAsync(CodexAddPreview preview, bool replaceExisting)
         => Actions.SaveCodexAuthorizationAsync(preview, replaceExisting);
 
-    public async Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast)
-    {
-        var added = await Actions.CreateManagedApiProviderAsync(id, name, url, models, key, useResponses, fast).ConfigureAwait(false);
-        if (!added.Saved || !added.Complete) { return added; }
-        var runtime = await Backend.VerifyProviderAsync(id, OpenAiApiProtocol.PackageFor(useResponses)).ConfigureAwait(false);
-        return new AccountAddResult
-        {
-            Saved = added.Saved, Complete = added.Complete, Kind = added.Kind,
-            CredentialID = added.CredentialID, ProviderID = added.ProviderID, Label = added.Label,
-            Backup = added.Backup, Warning = runtime.Message, FastNote = added.FastNote, RuntimeVerified = runtime.State == ProviderRuntimeState.Applied,
-        };
-    }
+    public Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast)
+        => Actions.CreateManagedApiProviderAsync(id, name, url, models, key, useResponses, fast);
 
     public Task<ExportResult> ExportAsync(IReadOnlyList<string> credentialIds, string path, CancellationToken ct = default)
         => Export.ExportAsync(credentialIds, path, ct);
 
+    public string HermesAuthPath => ResolveHermesStore().AuthPath;
+
+    public HermesImportResult ImportHermes(string expectedAuthPath, ImportPreview? preview, IReadOnlyList<string> accountIds, CancellationToken ct = default)
+    {
+        var destination = ResolveHermesStore();
+        if (Settings.SwitchTarget != SwitchTarget.Hermes || destination.AuthPath != expectedAuthPath)
+            throw new DshException("Hermes 目标或主目录已改变，请重新预览。");
+        if (preview is not null) return destination.Import(ImportService.SelectedCodexLogins(preview), ct);
+        var wanted = accountIds.ToHashSet(StringComparer.Ordinal);
+        var records = Vault.Load().Where(record => VaultCredentialMapper.IdOf(record) is { } id && wanted.Remove(id)).ToList();
+        if (wanted.Count > 0) throw new DshException("所选本地账号已不存在，请刷新后重新预览。");
+        return destination.Import(records, ct);
+    }
+
+    private HermesAccountStore ResolveHermesStore() => new(Backups, Settings.HermesHome ?? _testHermesHome);
+
     public async Task<string> ImportToTargetAsync(SwitchTarget target, IReadOnlyList<string> accounts, IReadOnlyList<string> apis, CancellationToken ct = default)
     {
         if (Settings.SwitchTarget != target) throw new DshException("目标已改变，请重新预览");
+        if (target == SwitchTarget.Hermes) throw new DshException("请通过 Hermes 导入预览确认账号和目标目录。");
         var notes = new List<string>();
         foreach (var api in apis.Distinct())
         {
             try {
                 await Share.ImportSelectedAsync(target, [api], Settings.SharedOmpApis, ct);
                 if (target == SwitchTarget.Omp && !Settings.SharedOmpApis.Contains("dsh-managed-"+api)) Settings.SharedOmpApis.Add("dsh-managed-"+api);
-                notes.Add(api + (target == SwitchTarget.Dsh ? "：本地已存在" : "：API 已同步"));
+                notes.Add(api + "：API 已同步");
             } catch(Exception ex) when (ex is not OperationCanceledException) { notes.Add(api + "：未同步，" + Secrets.Redact(ex.Message)); }
         }
         if (target == SwitchTarget.Omp && accounts.Count > 0) {
             try { var count = Targets.SyncOmpAccounts(accounts.Distinct().Select(id => Vault.FindById(id) ?? throw new DshException("账号已不存在")).ToList()); notes.Add($"已核对 {count} 个工作区登录"); }
-            catch(Exception ex) { notes.Add("OMP 登录导入未确认：" + Secrets.Redact(ex.Message)); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { notes.Add("OMP 登录导入未确认：" + Secrets.Redact(ex.Message)); }
             return string.Join(Environment.NewLine,notes);
         }
         foreach (var id in accounts.Distinct())
         {
             try {
                 var record = Vault.FindById(id) ?? throw new DshException("账号已不存在");
-                if (target == SwitchTarget.Omp) { if(Targets.SyncOmpAccounts([record]) != 1) throw new DshException("凭据不完整"); }
-                else if (target == SwitchTarget.OpenCode) await OpenCodeAccounts.ImportAsync(record, ct);
+                if (target == SwitchTarget.OpenCode) await OpenCodeAccounts.ImportAsync(record, ct);
                 else { if (Settings.SwitchTarget != target) throw new DshException("目标已改变"); await Switch.SwitchAsync(id, ct); }
                 notes.Add(id + "：登录已同步");
             } catch(Exception ex) when(ex is not OperationCanceledException) { notes.Add(id + "：未同步，" + Secrets.Redact(ex.Message)); }
@@ -381,35 +288,51 @@ public sealed class AppServices : IAddAccountServices
         return string.Join(Environment.NewLine, notes);
     }
 
+    private readonly string? _testHermesHome;
     private readonly AccountManager.Core.Pi.OmpStore? _omp;
     private readonly IOpenCodeConfigFile _targetConfig;
-    public async Task<string> ReadTargetAsync(SwitchTarget target)
+    private readonly Func<CancellationToken, Task<Version?>>? _openCodeVersion;
+
+    internal async Task<(string Report, IReadOnlySet<string> Providers, bool Available)> ReadTargetAsync(SwitchTarget target)
     {
-        var logins = new List<string>(); IEnumerable<string> providers = [];
-        void Login(JsonObject? grant,string? email=null) { if(grant != null) logins.Add((email ?? (string?)grant["email"] ?? VaultCredentialMapper.GrantEmail(grant)) + " · 工作区 " + ((string?)grant["orgId"] ?? (string?)grant["accountId"] ?? "未知")); }
-        switch(target) {
-            case SwitchTarget.Omp:
-                if (_omp?.Available != true) throw new DshException("未找到 OMP 配置");
-                foreach(var g in _omp.Logins()) Login(g); providers = _omp.Providers(); break;
+        int logins;
+        IReadOnlySet<string> providers;
+        string location;
+        switch (target)
+        {
             case SwitchTarget.OpenCode:
-                foreach(var l in await OpenCodeAccounts.ListAsync(default)) Login(l.Grant,l.Email);
-                var config=(await _targetConfig.ReadAsync()).Config;
-                providers=new[]{"providers","provider"}.SelectMany(k=>(config[k] as JsonObject ?? new()).Select(p=>p.Key)).Distinct(); break;
+                logins = (await OpenCodeAccounts.ListAsync(default)).Count;
+                var document = await _targetConfig.ReadAsync();
+                providers = ProviderIds(document.Config["providers"]).Concat(ProviderIds(document.Config["provider"]))
+                    .ToHashSet(StringComparer.Ordinal);
+                var version = _openCodeVersion is null ? null : await _openCodeVersion(default);
+                location = version is null ? document.Path : $"{document.Path} · OpenCode {version}";
+                break;
             case SwitchTarget.Pi:
-                Login(Pi.ReadCurrent()?.ToGrant()); var path=Path.Combine(Pi.AgentDir,"models.json");
-                if(File.Exists(path) && JsonNode.Parse(File.ReadAllText(path))?["providers"] is JsonObject defs) providers=defs.Select(p=>p.Key); break;
+                if (Pi.Unusable() is { } reason) { throw new DshException(reason); }
+                logins = Pi.ReadCurrent() is { HasLogin: true } ? 1 : 0;
+                location = Pi.AuthPath;
+                var modelsPath = Path.Combine(Pi.AgentDir, Core.Pi.PiApiSync.ModelsFileName);
+                providers = ProviderIds(File.Exists(modelsPath) ? Jsonc.Parse(File.ReadAllText(modelsPath))?["providers"] : null)
+                    .ToHashSet(StringComparer.Ordinal);
+                break;
             case SwitchTarget.Codex:
-                if(CodexCli.CheckUsable(false) is {} issue) throw new DshException(issue.Message);
-                Login(CodexCli.ReadCurrent()?.ToGrant()); providers=CodexApi.Read().ProviderIds(); break;
-            case SwitchTarget.Dsh:
-                Login(Backend.ReadCurrentGrant()); providers=AccountMapper.GetProviderDefinitions(await Backend.GetConfigEntriesAsync()).Keys; break;
+                providers = CodexApi.ReadStoredProviderIds();
+                if (CodexCli.CheckUsable(false) is { } issue) { return (issue.Message, providers, false); }
+                location = CodexCli.AuthPath;
+                logins = CodexCli.ReadCurrent() is { HasLogin: true } ? 1 : 0;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(target));
         }
-        var ids=providers.Distinct().Order().ToList();
-        return $"{target.Display()}：{logins.Count} 个 Codex 登录 · {ids.Count} 个 API 供应商" + Environment.NewLine + string.Join(Environment.NewLine,logins.Concat(ids.Select(id=>"API · " + id)));
+        return ($"{target.Display()}：{location} · {logins} 个 Codex 登录 · {providers.Count} 个 API 供应商", providers, true);
+
+        static IEnumerable<string> ProviderIds(JsonNode? definitions) => definitions is JsonObject map
+            ? map.Where(p => p.Value is JsonObject).Select(p => p.Key) : Enumerable.Empty<string>();
     }
 
-    public Task<ImportPreview> PreviewAsync(string path, CancellationToken ct = default)
-        => Import.PreviewAsync(path, ct);
+    public Task<ImportPreview> PreviewAsync(string path, CancellationToken ct = default, bool directCodex = false)
+        => Import.PreviewAsync(path, ct, directCodex);
 
     public Task<ImportResult> ImportAsync(ImportPreview preview, CancellationToken ct = default)
         => Import.ImportAsync(preview, ct);

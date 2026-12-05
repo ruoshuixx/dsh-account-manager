@@ -59,6 +59,11 @@ public sealed class CodexApiConfig
             ? Str(LoadState()["api"]) : null;
     }
 
+    /// <summary>All API definitions stored by the manager, independent of Codex's active selector.</summary>
+    public IReadOnlySet<string> ReadStoredProviderIds() => LoadState()["providers"] is JsonObject providers
+        ? providers.Where(p => p.Value is JsonObject).Select(p => p.Key).ToHashSet(StringComparer.Ordinal)
+        : new HashSet<string>(StringComparer.Ordinal);
+
     /// <summary>Historical managed provider ids, retained after APIs are removed for thread migration.</summary>
     public IReadOnlyCollection<string> LegacyProviderIds
         => (LoadState()["legacyProviders"] as JsonArray)?.Select(Str).OfType<string>().ToArray() ?? Array.Empty<string>();
@@ -89,7 +94,7 @@ public sealed class CodexApiConfig
         var state = LoadState();
         if (!CanUse(providerId) || state["providers"]?[providerId] is not JsonObject)
         {
-            throw new DshException("该 API 还没有同步到 Codex。Codex 只支持 Responses 协议的 API；请确认协议后点“读取”再试。");
+            throw new DshException("该 API 尚未写入 Codex。请确认使用 Responses 协议并配置模型，再点「写入」。");
         }
 
         models ??= (state["catalog"]?[providerId] as JsonArray)?.Select(Str).OfType<string>().ToList();

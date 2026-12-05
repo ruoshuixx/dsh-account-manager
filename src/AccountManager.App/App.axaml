@@ -1,29 +1,119 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:conv="using:AccountManager.App.Converters"
-             x:Class="AccountManager.App.App"
-             RequestedThemeVariant="Dark">
+             xmlns:controls="using:AccountManager.App.Controls"
+             Name="AI Account Manager"
+             x:Class="AccountManager.App.App">
 
   <Application.Resources>
-    <!-- ===== palette ===== -->
-    <SolidColorBrush x:Key="AppBackgroundBrush" Color="#0E1116" />
-    <SolidColorBrush x:Key="CardBrush" Color="#161A22" />
-    <SolidColorBrush x:Key="HeaderBrush" Color="#1A1F2A" />
-    <SolidColorBrush x:Key="HoverBrush" Color="#1E2431" />
-    <SolidColorBrush x:Key="BorderBrush" Color="#252B38" />
-    <SolidColorBrush x:Key="TrackBrush" Color="#2A3040" />
-    <SolidColorBrush x:Key="TrackBorderBrush" Color="#3A4256" />
-    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E7EAF2" />
-    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#8B94A9" />
-    <SolidColorBrush x:Key="AccentBrush" Color="#6C7CFF" />
-    <SolidColorBrush x:Key="AccentHoverBrush" Color="#7E8CFF" />
-    <SolidColorBrush x:Key="SuccessBrush" Color="#4FD08A" />
-    <SolidColorBrush x:Key="WarningBrush" Color="#E0A13B" />
-    <SolidColorBrush x:Key="CriticalBrush" Color="#E5605E" />
-    <SolidColorBrush x:Key="ChipBgBrush" Color="#232838" />
-    <SolidColorBrush x:Key="ChipAccentBgBrush" Color="#252B47" />
-    <SolidColorBrush x:Key="ChipSuccessBgBrush" Color="#15301F" />
-    <SolidColorBrush x:Key="ChipWarnBgBrush" Color="#33270F" />
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="AppBackgroundBrush" Color="#0E1116" />
+          <SolidColorBrush x:Key="CardBrush" Color="#161A22" />
+          <SolidColorBrush x:Key="HeaderBrush" Color="#1A1F2A" />
+          <SolidColorBrush x:Key="HoverBrush" Color="#1E2431" />
+          <SolidColorBrush x:Key="BorderBrush" Color="#252B38" />
+          <SolidColorBrush x:Key="TrackBrush" Color="#2A3040" />
+          <SolidColorBrush x:Key="TrackBorderBrush" Color="#3A4256" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E7EAF2" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#8B94A9" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#6C7CFF" />
+          <Color x:Key="SystemAccentColor">#6C7CFF</Color>
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#7E8CFF" />
+          <SolidColorBrush x:Key="PrimaryTextBrush" Color="#0E1116" />
+          <SolidColorBrush x:Key="DangerHoverBrush" Color="#2A1A1C" />
+          <SolidColorBrush x:Key="SuccessBrush" Color="#4FD08A" />
+          <SolidColorBrush x:Key="WarningBrush" Color="#E0A13B" />
+          <SolidColorBrush x:Key="CriticalBrush" Color="#E5605E" />
+          <SolidColorBrush x:Key="ChipBgBrush" Color="#232838" />
+          <SolidColorBrush x:Key="ChipAccentBgBrush" Color="#252B47" />
+          <SolidColorBrush x:Key="ChipSuccessBgBrush" Color="#15301F" />
+          <SolidColorBrush x:Key="ChipWarnBgBrush" Color="#33270F" />
+          <SolidColorBrush x:Key="PlanTextBrush" Color="#9AA6FF" />
+          <SolidColorBrush x:Key="AvailableCreditTextBrush" Color="#5FD08A" />
+          <SolidColorBrush x:Key="TeamBlueBrush" Color="#5BA8F5" />
+          <SolidColorBrush x:Key="TeamBlueTint" Color="#385BA8F5" />
+          <SolidColorBrush x:Key="TeamPurpleBrush" Color="#C38BF5" />
+          <SolidColorBrush x:Key="TeamPurpleTint" Color="#38C38BF5" />
+          <SolidColorBrush x:Key="TeamTealBrush" Color="#4FC7B8" />
+          <SolidColorBrush x:Key="TeamTealTint" Color="#384FC7B8" />
+          <SolidColorBrush x:Key="TeamOrangeBrush" Color="#F59E6B" />
+          <SolidColorBrush x:Key="TeamOrangeTint" Color="#38F59E6B" />
+          <SolidColorBrush x:Key="TeamPinkBrush" Color="#F27BB3" />
+          <SolidColorBrush x:Key="TeamPinkTint" Color="#38F27BB3" />
+          <SolidColorBrush x:Key="QuotaOkBrush" Color="#2FA36B" />
+          <SolidColorBrush x:Key="QuotaWarnBrush" Color="#E0902B" />
+          <SolidColorBrush x:Key="QuotaCriticalBrush" Color="#D64545" />
+          <SolidColorBrush x:Key="QuotaNoneBrush" Color="#C3C7D1" />
+          <SolidColorBrush x:Key="SidebarBrush" Color="#0B0E13" />
+          <SolidColorBrush x:Key="TargetTileBrush" Color="#1A1F2A" />
+          <SolidColorBrush x:Key="TargetTileBorderBrush" Color="#2A3040" />
+          <SolidColorBrush x:Key="TargetTileHoverBrush" Color="#232838" />
+          <BoxShadows x:Key="TargetGlow">0 0 10 2 #A06C7CFF</BoxShadows>
+          <Bitmap x:Key="CodexLogo">avares://DshAccountManager/Assets/targets/codex.png</Bitmap>
+          <Bitmap x:Key="OmpLogo">avares://DshAccountManager/Assets/targets/omp.png</Bitmap>
+          <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#3A4256" />
+          <SolidColorBrush x:Key="ScrollBarThumbBackgroundColor" Color="#3A4256" />
+          <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#4A5470" />
+          <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="#4A5470" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="AppBackgroundBrush" Color="#F4F6FA" />
+          <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="HeaderBrush" Color="#EEF1F6" />
+          <SolidColorBrush x:Key="HoverBrush" Color="#EEF1F8" />
+          <SolidColorBrush x:Key="BorderBrush" Color="#DFE4EC" />
+          <SolidColorBrush x:Key="TrackBrush" Color="#E4E8F0" />
+          <SolidColorBrush x:Key="TrackBorderBrush" Color="#C9D0DD" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#1B2030" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#5F6B82" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#5B6CF0" />
+          <Color x:Key="SystemAccentColor">#5B6CF0</Color>
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#4A5BE0" />
+          <SolidColorBrush x:Key="PrimaryTextBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="DangerHoverBrush" Color="#FBE7E6" />
+          <SolidColorBrush x:Key="SuccessBrush" Color="#1E9E5A" />
+          <SolidColorBrush x:Key="WarningBrush" Color="#C07A10" />
+          <SolidColorBrush x:Key="CriticalBrush" Color="#D2423F" />
+          <SolidColorBrush x:Key="ChipBgBrush" Color="#EEF1F6" />
+          <SolidColorBrush x:Key="ChipAccentBgBrush" Color="#E7EAFF" />
+          <SolidColorBrush x:Key="ChipSuccessBgBrush" Color="#DDF4E6" />
+          <SolidColorBrush x:Key="ChipWarnBgBrush" Color="#FBEFD8" />
+          <SolidColorBrush x:Key="PlanTextBrush" Color="#4A5BE0" />
+          <SolidColorBrush x:Key="AvailableCreditTextBrush" Color="#1E9E5A" />
+          <!-- 62% of each team's original RGB for text, 22% of its original hue over the card. -->
+          <SolidColorBrush x:Key="TeamBlueBrush" Color="#386898" />
+          <SolidColorBrush x:Key="TeamBlueTint" Color="#385BA8F5" />
+          <SolidColorBrush x:Key="TeamPurpleBrush" Color="#795698" />
+          <SolidColorBrush x:Key="TeamPurpleTint" Color="#38C38BF5" />
+          <SolidColorBrush x:Key="TeamTealBrush" Color="#317B72" />
+          <SolidColorBrush x:Key="TeamTealTint" Color="#384FC7B8" />
+          <SolidColorBrush x:Key="TeamOrangeBrush" Color="#986242" />
+          <SolidColorBrush x:Key="TeamOrangeTint" Color="#38F59E6B" />
+          <SolidColorBrush x:Key="TeamPinkBrush" Color="#964C6F" />
+          <SolidColorBrush x:Key="TeamPinkTint" Color="#38F27BB3" />
+          <SolidColorBrush x:Key="QuotaOkBrush" Color="#1E9E5A" />
+          <SolidColorBrush x:Key="QuotaWarnBrush" Color="#C07A10" />
+          <SolidColorBrush x:Key="QuotaCriticalBrush" Color="#D2423F" />
+          <SolidColorBrush x:Key="QuotaNoneBrush" Color="#5F6B82" />
+          <SolidColorBrush x:Key="SidebarBrush" Color="#E9EDF4" />
+          <SolidColorBrush x:Key="TargetTileBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="TargetTileBorderBrush" Color="#D5DBE6" />
+          <SolidColorBrush x:Key="TargetTileHoverBrush" Color="#EEF1F8" />
+          <BoxShadows x:Key="TargetGlow">0 0 10 2 #805B6CF0</BoxShadows>
+          <Bitmap x:Key="CodexLogo">avares://DshAccountManager/Assets/targets/codex-dark.png</Bitmap>
+          <Bitmap x:Key="OmpLogo">avares://DshAccountManager/Assets/targets/omp-dark.png</Bitmap>
+          <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#C3CAD7" />
+          <SolidColorBrush x:Key="ScrollBarThumbBackgroundColor" Color="#C3CAD7" />
+          <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#A9B2C3" />
+          <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="#A9B2C3" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <!-- Keep Fluent's native thumb/track for keyboard, touch and wheel scrolling. -->
+      <x:Double x:Key="ScrollBarSize">8</x:Double>
+      <SolidColorBrush x:Key="ScrollBarBackground" Color="Transparent" />
+      <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
+      <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent" />
 
     <!-- ===== icons (Material paths, 24x24) ===== -->
     <StreamGeometry x:Key="IcoAdd">M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z</StreamGeometry>
@@ -37,6 +127,7 @@
     <StreamGeometry x:Key="IcoSwitch">M6.99,11L3,15L6.99,19V16H14V14H6.99V11M21,5L17.01,1V4H10V6H17.01V9L21,5Z</StreamGeometry>
     <StreamGeometry x:Key="IcoEdit">M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z</StreamGeometry>
     <StreamGeometry x:Key="IcoTrash">M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z</StreamGeometry>
+    </ResourceDictionary>
   </Application.Resources>
 
   <Application.Styles>
@@ -47,6 +138,9 @@
       <Setter Property="FontSize" Value="13" />
     </Style>
 
+    <Style Selector="ScrollBar"><Setter Property="Background" Value="Transparent" /></Style>
+    <Style Selector="ScrollBar /template/ Thumb"><Setter Property="CornerRadius" Value="4" /></Style>
+
     <Style Selector="TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
@@ -55,40 +149,38 @@
       <Setter Property="MaxWidth" Value="340" />
       <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
-    <!-- Switch-target radio: the dot above, the program's name below (four fit in little width). -->
-    <Style Selector="RadioButton.target">
+    <!-- Keep the original target logos legible in both selected and idle states. -->
+    <Style Selector=":is(Button).target">
       <Setter Property="Padding" Value="0" />
       <Setter Property="MinWidth" Value="0" />
       <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Width" Value="30" />
+      <Setter Property="Height" Value="30" />
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="Template">
-        <ControlTemplate>
-          <Border Name="Root" Background="Transparent" Padding="6,2" CornerRadius="6">
-            <StackPanel Spacing="2" HorizontalAlignment="Center">
-              <Panel Width="14" Height="14" HorizontalAlignment="Center">
-                <Ellipse Name="Outer" Width="14" Height="14" StrokeThickness="1.5" Stroke="{DynamicResource TextSecondaryBrush}" Fill="Transparent" />
-                <Ellipse Name="Dot" Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Opacity="0" />
-              </Panel>
-              <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
-                                HorizontalAlignment="Center" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
-            </StackPanel>
+        <ControlTemplate TargetType="Button">
+          <Border Name="Root" Background="{DynamicResource TargetTileBrush}" BorderBrush="{DynamicResource TargetTileBorderBrush}" BorderThickness="1" CornerRadius="7" Opacity="0.85">
+            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
         </ControlTemplate>
       </Setter>
     </Style>
-    <Style Selector="RadioButton.target:pointerover /template/ Border#Root">
-      <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+    <Style Selector=":is(Button).target:pointerover /template/ Border#Root">
+      <Setter Property="Opacity" Value="1" />
+      <Setter Property="Background" Value="{DynamicResource TargetTileHoverBrush}" />
     </Style>
-    <Style Selector="RadioButton.target:checked /template/ Ellipse#Outer">
-      <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
-    </Style>
-    <Style Selector="RadioButton.target:checked /template/ Ellipse#Dot">
+    <!-- Selected: accent tile with an outer glow. -->
+    <Style Selector="RadioButton.target:checked /template/ Border#Root">
+      <Setter Property="Background" Value="{DynamicResource ChipAccentBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="BoxShadow" Value="{DynamicResource TargetGlow}" />
       <Setter Property="Opacity" Value="1" />
     </Style>
-    <Style Selector="RadioButton.target:checked /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-      <Setter Property="FontWeight" Value="SemiBold" />
+    <Style Selector=":is(Button).target:focus-visible /template/ Border#Root">
+      <Setter Property="BorderBrush" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
 
     <Style Selector="Button.help">
@@ -143,17 +235,21 @@
 
     <Style Selector="Button.primary">
       <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
-      <Setter Property="Foreground" Value="#0E1116" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="CornerRadius" Value="8" />
       <Setter Property="Padding" Value="12,4" />
     </Style>
-    <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter, Button.primary:pressed /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
       <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
     </Style>
     <Style Selector="Button.primary PathIcon">
-      <Setter Property="Foreground" Value="#0E1116" />
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+    <Style Selector="Button.primary TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
     </Style>
 
     <Style Selector="Button.mini">
@@ -173,8 +269,12 @@
     <Style Selector="Button.danger">
       <Setter Property="Foreground" Value="{DynamicResource CriticalBrush}" />
     </Style>
-    <Style Selector="Button.danger:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#2A1A1C" />
+    <Style Selector="Button.primary.danger">
+      <Setter Property="Background" Value="{DynamicResource DangerHoverBrush}" />
+    </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter, Button.danger:pressed /template/ ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource CriticalBrush}" />
+      <Setter Property="Background" Value="{DynamicResource DangerHoverBrush}" />
     </Style>
 
     <!-- chips -->
@@ -206,6 +306,39 @@
     </Style>
     <Style Selector="Border.chip.warn TextBlock">
       <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
+    </Style>
+
+    <!-- Bind the stable plan identity, not a brush: mounted badges track the actual window variant. -->
+    <Style Selector="Border.chip.plan">
+      <Setter Property="Background" Value="{DynamicResource ChipAccentBgBrush}" />
+      <Style Selector="^ TextBlock"><Setter Property="Foreground" Value="{DynamicResource PlanTextBrush}" /></Style>
+      <Style Selector="^[Tag=Blue]">
+        <Setter Property="Background" Value="{DynamicResource TeamBlueTint}" />
+        <Style Selector="^ TextBlock"><Setter Property="Foreground" Value="{DynamicResource TeamBlueBrush}" /></Style>
+      </Style>
+      <Style Selector="^[Tag=Purple]">
+        <Setter Property="Background" Value="{DynamicResource TeamPurpleTint}" />
+        <Style Selector="^ TextBlock"><Setter Property="Foreground" Value="{DynamicResource TeamPurpleBrush}" /></Style>
+      </Style>
+      <Style Selector="^[Tag=Teal]">
+        <Setter Property="Background" Value="{DynamicResource TeamTealTint}" />
+        <Style Selector="^ TextBlock"><Setter Property="Foreground" Value="{DynamicResource TeamTealBrush}" /></Style>
+      </Style>
+      <Style Selector="^[Tag=Orange]">
+        <Setter Property="Background" Value="{DynamicResource TeamOrangeTint}" />
+        <Style Selector="^ TextBlock"><Setter Property="Foreground" Value="{DynamicResource TeamOrangeBrush}" /></Style>
+      </Style>
+      <Style Selector="^[Tag=Pink]">
+        <Setter Property="Background" Value="{DynamicResource TeamPinkTint}" />
+        <Style Selector="^ TextBlock"><Setter Property="Foreground" Value="{DynamicResource TeamPinkBrush}" /></Style>
+      </Style>
+    </Style>
+
+    <Style Selector="controls|QuotaBar">
+      <Setter Property="Fill" Value="{DynamicResource QuotaNoneBrush}" />
+      <Style Selector="^[Level=Ok]"><Setter Property="Fill" Value="{DynamicResource QuotaOkBrush}" /></Style>
+      <Style Selector="^[Level=Warn]"><Setter Property="Fill" Value="{DynamicResource QuotaWarnBrush}" /></Style>
+      <Style Selector="^[Level=Critical]"><Setter Property="Fill" Value="{DynamicResource QuotaCriticalBrush}" /></Style>
     </Style>
 
     <!-- chip-shaped button: the reset-credits badge doubles as the "reset" action -->

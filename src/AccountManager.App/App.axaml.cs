@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform;
+using Avalonia.Styling;
 using Avalonia.Threading;
 
 namespace AccountManager.App;
@@ -27,6 +28,18 @@ public partial class App : Application
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
+    internal static void ApplyAppearance(AppearancePreference preference)
+    {
+        if (Current is not { } app) { return; }
+        app.RequestedThemeVariant = preference switch
+        {
+            AppearancePreference.Light => ThemeVariant.Light,
+            AppearancePreference.Dark => ThemeVariant.Dark,
+            // Avalonia keeps the live platform color scheme beneath any explicit override.
+            _ => ThemeVariant.Default,
+        };
+    }
+
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -34,6 +47,7 @@ public partial class App : Application
             LegacyDataMigration.RunAtStartup(); // before the settings are read: pre-0.2.3 files beside the exe
             var store = new SettingsStore();
             var settings = store.Load();
+            ApplyAppearance(settings.Appearance);
             var services = new AppServices(settings);
 
             // Keep a comfortable default: never restore a near-fullscreen size.
@@ -132,6 +146,16 @@ public partial class App : Application
     /// </summary>
     private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
+        if (!IsExiting && !_allowRealClose && _window?.DataContext is MainWindowViewModel { HasPendingPoolChanges: true } vm)
+        {
+            e.Cancel = true;
+            if (await vm.ConfirmDiscardPoolAsync())
+            {
+                Dispatcher.UIThread.Post(() => _window?.Close());
+            }
+            return;
+        }
+
         // No tray (creation failed) or an explicit quit: let the window actually close.
         if (IsExiting || _allowRealClose || _tray is null) { return; }
 
@@ -212,8 +236,13 @@ public partial class App : Application
     }
 
     /// <summary>Real quit (tray → 退出): let the window close, then shut the lifetime down.</summary>
-    public void ExitApp()
+    public async void ExitApp()
     {
+        if (_window?.DataContext is MainWindowViewModel { HasPendingPoolChanges: true } vm)
+        {
+            ShowMainWindow();
+            if (!await vm.ConfirmDiscardPoolAsync()) { return; }
+        }
         IsExiting = true;
         _allowRealClose = true;
         Cleanup();

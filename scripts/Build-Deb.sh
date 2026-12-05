@@ -64,13 +64,13 @@ Name=AI Account Manager
 Name[zh_CN]=AI 账号管理
 GenericName=AI account manager
 GenericName[zh_CN]=AI 账号管理器
-Comment=Manage dsh, Codex and OpenCode accounts, quotas and API providers
-Comment[zh_CN]=管理 dsh、Codex、OpenCode 的账号、额度与 API 供应商
+Comment=Manage Codex, OpenCode, Pi, Oh My Pi and Hermes accounts, quotas and API providers
+Comment[zh_CN]=管理 Codex、OpenCode、Pi、OMP 和 Hermes 的账号、额度与 API 供应商
 Exec=dsh-account-manager
 Icon=dsh-account-manager
 Terminal=false
 Categories=Utility;
-Keywords=DSH;DeepSeek;account;quota;codex;账号;额度;
+Keywords=codex;omp;opencode;pi;hermes;account;quota;账号;额度;
 StartupWMClass=DshAccountManager
 DESKTOP
 chmod 0644 "$root/usr/share/applications/$package.desktop"
@@ -93,10 +93,9 @@ Installed-Size: $installed_size
 Maintainer: ruoshuixx <16500530+ruoshuixx@users.noreply.github.com>
 Homepage: https://github.com/ruoshuixx/dsh-account-manager
 Depends: curl, ca-certificates, pkexec | policykit-1, libc6 (>= 2.31), libgcc-s1, libstdc++6, zlib1g, libfontconfig1, libfreetype6, libx11-6, libice6, libsm6, libssl3t64 | libssl3 | libssl1.1, libicu74 | libicu72 | libicu70 | libicu66
-Description: AI account manager (formerly DSH account manager)
- Manage Codex accounts, quota windows and API providers: switch the active
- account of dsh, the Codex CLI or OpenCode, query remaining quota, import and
- export account files. The .NET runtime is bundled.
+Description: AI Account Manager
+ Manage accounts, quota windows and API providers for Codex, OpenCode, Pi,
+ Oh My Pi and Hermes. Import and export account files. The .NET runtime is bundled.
 CONTROL
 chmod 0644 "$root/DEBIAN/control"
 

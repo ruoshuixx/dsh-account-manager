@@ -1,3 +1,4 @@
+using AccountManager.App.ViewModels;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -13,6 +14,9 @@ public class QuotaBar : Control
 {
     public static readonly StyledProperty<double> ValueProperty =
         AvaloniaProperty.Register<QuotaBar, double>(nameof(Value));
+
+    public static readonly StyledProperty<QuotaLevel> LevelProperty =
+        AvaloniaProperty.Register<QuotaBar, QuotaLevel>(nameof(Level));
 
     public static readonly StyledProperty<IBrush?> FillProperty =
         AvaloniaProperty.Register<QuotaBar, IBrush?>(nameof(Fill));
@@ -33,6 +37,12 @@ public class QuotaBar : Control
     {
         get => GetValue(ValueProperty);
         set => SetValue(ValueProperty, value);
+    }
+
+    public QuotaLevel Level
+    {
+        get => GetValue(LevelProperty);
+        set => SetValue(LevelProperty, value);
     }
 
     public IBrush? Fill
@@ -61,7 +71,7 @@ public class QuotaBar : Control
 
         var radius = height / 2;
         var full = new Rect(0, 0, width, height);
-        context.DrawRectangle(Track ?? Brushes.Transparent, new Pen(TrackBorder ?? Brushes.Transparent, 1), full, radius, radius);
+        context.DrawRectangle(Track, TrackBorder is { } border ? new Pen(border, 1) : null, full, radius, radius);
 
         var ratio = Math.Clamp(Value / 100.0, 0, 1);
         if (ratio <= 0) { return; }
@@ -69,6 +79,6 @@ public class QuotaBar : Control
         // Keep a tiny but visible cap for very low values without distorting the ratio much.
         var fillWidth = Math.Max(width * ratio, Math.Min(4, width));
         var fill = new Rect(0, 0, fillWidth, height);
-        context.DrawRectangle(Fill ?? Brushes.Transparent, null, fill, radius, radius);
+        context.DrawRectangle(Fill, null, fill, radius, radius);
     }
 }

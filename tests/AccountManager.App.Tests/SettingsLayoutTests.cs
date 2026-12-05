@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Styling;
 using Avalonia.LogicalTree;
 using Avalonia.VisualTree;
 using Avalonia.Headless.XUnit;
@@ -41,7 +42,7 @@ public class SettingsLayoutTests
 
     [AvaloniaTheory]
     [InlineData(480, 320)]
-    [InlineData(560, 440)]
+    [InlineData(560, 380)]
     public void SmallSettingsWindowKeepsSaveAndCancelVisibleWhileContentScrolls(double width, double height)
     {
         var dialog = new SettingsDialog { Width = width, Height = height, SizeToContent = SizeToContent.Manual };
@@ -67,30 +68,44 @@ public class SettingsLayoutTests
     }
 
     [AvaloniaFact]
-    public void SyncComesRightAfterAutoRefresh()
+    public void RefreshSyncLocationsAndUpdatesAreInOneScrollableForm()
     {
         var dialog = new SettingsDialog();
         var panel = (StackPanel)dialog.GetLogicalDescendants().OfType<ScrollViewer>().Single().Content!;
-        var headings = panel.Children.OfType<StackPanel>()
-            .Select(p => p.Children.OfType<TextBlock>().FirstOrDefault()?.Text)
-            .Where(t => t is not null)
-            .ToList();
-        Assert.Equal(new[] { "自动刷新（分钟）", "WebDAV 同步", "DSH 主目录" }, headings.Take(3));
+        var headings = panel.Children.Select(child => child switch
+        {
+            StackPanel heading => heading.Children.OfType<TextBlock>().FirstOrDefault()?.Text,
+            TextBlock text when !text.Classes.Contains("subtitle") => text.Text,
+            _ => null,
+        }).OfType<string>().ToHashSet();
+        Assert.Subset(headings, new HashSet<string> { "外观", "自动刷新（分钟）", "WebDAV 同步", "程序位置（留空自动检测）", "Codex 主目录", "OpenCode 命令", "Hermes 主目录", "更新" });
+        Assert.DoesNotContain(dialog.GetLogicalDescendants().OfType<CheckBox>(), box => box.Content?.ToString() == "自动切换账号");
+        Assert.Contains(AppUpdateInfo.DisplayVersion, dialog.FindControl<TextBlock>("VersionText")!.Text);
+        Assert.Equal("检查更新", dialog.FindControl<Button>("CheckUpdatesButton")!.Content);
     }
 
     [AvaloniaFact]
-    public void EscapeCancelsWithoutSavingChanges()
+    public async Task EscapeDiscardsLiveAppearanceAndUnsavedFields()
     {
-        var dialog = new SettingsDialog();
-        dialog.Show();
-        dialog.FindControl<TextBox>("HomeBox")!.Text = "unsaved-path";
-        dialog.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+        var owner = new Window();
+        owner.Show();
         try
         {
-            Assert.False(dialog.IsVisible);
-            Assert.Null(dialog.Result);
+            var app = Application.Current!;
+            var previous = app.RequestedThemeVariant;
+            var pending = SettingsDialog.ShowAsync(owner, new SettingsInput());
+            var dialog = Assert.Single(owner.OwnedWindows.OfType<SettingsDialog>());
+            var dark = owner.ActualThemeVariant != ThemeVariant.Dark;
+            var option = dialog.GetLogicalDescendants().OfType<RadioButton>()
+                .Single(r => Equals(r.Content, dark ? "深色" : "浅色"));
+            option.IsChecked = true;
+            Assert.Equal(dark ? ThemeVariant.Dark : ThemeVariant.Light, owner.ActualThemeVariant);
+            dialog.FindControl<TextBox>("CodexHomeBox")!.Text = "unsaved-path";
+            dialog.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            Assert.Null(await pending);
+            Assert.Equal(previous, app.RequestedThemeVariant);
         }
-        finally { dialog.Close(); }
+        finally { owner.Close(); }
     }
 
     [AvaloniaFact]
@@ -103,7 +118,7 @@ public class SettingsLayoutTests
             var visibleText = dialog.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? string.Empty);
             Assert.DoesNotContain(visibleText, text => text.StartsWith("提示：桌面版"));
             Assert.DoesNotContain(visibleText, text => text.Contains("坚果云等需"));
-            Assert.NotNull(ToolTip.GetTip(dialog.FindControl<TextBox>("HomeBox")!));
+            Assert.NotNull(ToolTip.GetTip(dialog.FindControl<TextBox>("CodexHomeBox")!));
             Assert.Null(dialog.FindControl<TextBox>("ProxyUrlBox"));
             Assert.Null(dialog.FindControl<TextBox>("DesktopPathBox"));
             Assert.NotNull(ToolTip.GetTip(dialog.FindControl<TextBox>("WebDavPassBox")!));

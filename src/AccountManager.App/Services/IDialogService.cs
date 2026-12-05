@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using AccountManager.Core.Actions;
 using AccountManager.Core.Dsh;
 using AccountManager.Core.Models;
@@ -26,33 +27,31 @@ public sealed class ApiConfigInput
 
     /// <summary>The provider has Fast twin models (hidden from <see cref="Models"/>); the dialog's Fast tick starts from this.</summary>
     public bool HasFast { get; init; }
-
-    /// <summary>Ids of those hidden twin models.</summary>
-    public IReadOnlyList<string> FastTwinIds { get; init; } = Array.Empty<string>();
 }
+
+public enum CodexSwitchChoice { Cancel, CliOnly, Desktop }
+
+public enum CodexClientState { DesktopInstalled, DesktopRunning, DesktopInstalledWithService, ServiceOnly }
+
+/// <summary>The client detected before writing, and any warning about a shared refresh token.</summary>
+public sealed record CodexSwitchInput(string Account, bool IsApi, CodexClientState Client, string SharedWarning);
 
 /// <summary>Input for the settings dialog.</summary>
 public sealed class SettingsInput
 {
-    /// <summary>DSH_HOME override; empty = automatic.</summary>
-    public string DshHome { get; init; } = string.Empty;
-
-    /// <summary>Configuration profile override; empty = automatic.</summary>
-    public string DshProfile { get; init; } = string.Empty;
-
-    /// <summary>Profiles found under the resolved home, shown as a hint.</summary>
-    public IReadOnlyList<string> DetectedProfiles { get; init; } = Array.Empty<string>();
+    public AppearancePreference Appearance { get; init; }
 
     public int AutoRefreshMinutes { get; init; } = 5;
 
-    /// <summary>Automatically switch accounts when the active one runs out of quota.</summary>
-    public bool AutoSwitchAccount { get; init; }
+    public ICommand? CheckUpdatesCommand { get; init; }
 
     /// <summary>CODEX_HOME override; empty = automatic.</summary>
     public string CodexHome { get; init; } = string.Empty;
 
     /// <summary>OpenCode CLI executable override; empty = automatic.</summary>
     public string OpenCodeCliPath { get; init; } = string.Empty;
+
+    public string HermesHome { get; init; } = string.Empty;
 
     // --- WebDAV sync ---
     public string WebDavUrl { get; init; } = string.Empty;
@@ -74,17 +73,15 @@ public enum SettingsAction
 /// <summary>Result of the settings dialog. Null when cancelled.</summary>
 public sealed class SettingsResult
 {
-    public string DshHome { get; init; } = string.Empty;
-
-    public string DshProfile { get; init; } = string.Empty;
+    public AppearancePreference Appearance { get; init; }
 
     public int AutoRefreshMinutes { get; init; } = 5;
-
-    public bool AutoSwitchAccount { get; init; }
 
     public string CodexHome { get; init; } = string.Empty;
 
     public string OpenCodeCliPath { get; init; } = string.Empty;
+
+    public string HermesHome { get; init; } = string.Empty;
 
     // --- WebDAV sync ---
     public string WebDavUrl { get; init; } = string.Empty;
@@ -116,66 +113,6 @@ public sealed class ApiConfigResult
     public bool Fast { get; init; }
 }
 
-/// <summary>Input for the dialog shown before deleting a provider (or models) that dsh's settings still refer to.</summary>
-public sealed class ReferenceGuardInput
-{
-    public string Title { get; init; } = string.Empty;
-
-    /// <summary>One sentence naming what is about to disappear.</summary>
-    public string Heading { get; init; } = string.Empty;
-
-    /// <summary>Every reference, editable or not.</summary>
-    public IReadOnlyList<ModelReference> References { get; init; } = Array.Empty<ModelReference>();
-
-    /// <summary>Providers (other than the one going away) that can take over, with the models they offer.</summary>
-    public IReadOnlyList<ProviderChoice> Choices { get; init; } = Array.Empty<ProviderChoice>();
-
-    /// <summary>False when a reference is a single value, which cannot be removed (only replaced).</summary>
-    public bool CanRemoveItems { get; init; }
-
-    /// <summary>Label of the primary action, for example "改用其他供应商后删除".</summary>
-    public string ReplaceText { get; init; } = "改用其他供应商后删除";
-
-    public string RemoveText { get; init; } = "连同引用一起删除";
-}
-
-/// <summary>How the user wants the references resolved; null result = cancelled.</summary>
-public sealed class ReferenceGuardResult
-{
-    public ReferenceResolution Resolution { get; init; } = null!;
-}
-
-public enum RepairKind { Skip, Retarget, Restore, Remove }
-
-/// <summary>One user decision in the repair dialog.</summary>
-public sealed class RepairChoice
-{
-    public ModelReference Reference { get; init; } = null!;
-
-    public RepairKind Kind { get; init; }
-
-    public string? Provider { get; init; }
-
-    public string? Model { get; init; }
-
-    /// <summary>For <see cref="RepairKind.Restore"/>: the backup to restore <see cref="ModelReference.Provider"/> from.</summary>
-    public string? BackupPath { get; init; }
-}
-
-/// <summary>Input for the repair dialog opened from the health-check chip.</summary>
-public sealed class ReferenceRepairInput
-{
-    public IReadOnlyList<ModelReference> References { get; init; } = Array.Empty<ModelReference>();
-
-    public IReadOnlyList<ProviderChoice> Choices { get; init; } = Array.Empty<ProviderChoice>();
-
-    /// <summary>Provider id to the newest backup that contains it.</summary>
-    public IReadOnlyDictionary<string, string> Backups { get; init; } = new Dictionary<string, string>();
-
-    /// <summary>Why the check may be incomplete (empty when it is complete).</summary>
-    public string Note { get; init; } = string.Empty;
-}
-
 /// <summary>Input for the reset-credits confirmation dialog.</summary>
 public sealed class ResetCreditsInput
 {
@@ -195,6 +132,8 @@ public interface IDialogService
 {
     Task<bool> ConfirmAsync(string title, string message, bool dangerous = false);
 
+    Task<CodexSwitchChoice> ChooseCodexSwitchAsync(CodexSwitchInput input);
+
     Task ShowInfoAsync(string title, string message);
 
     Task ShowWarningAsync(string title, string message);
@@ -205,16 +144,10 @@ public interface IDialogService
 
     Task<ApiConfigResult?> ShowApiConfigAsync(ApiConfigInput input);
 
-    Task<AccountAddResult?> ShowAddAccountAsync(AppServices services);
+    Task<AccountAddResult?> ShowAddAccountAsync(AppServices services, bool api);
 
     /// <summary>Shows the reset-credits list and returns true when the user confirms redeeming <see cref="ResetCreditsInput.Target"/>.</summary>
     Task<bool> ShowResetCreditsAsync(ResetCreditsInput input);
 
     Task<SettingsResult?> ShowSettingsAsync(SettingsInput input);
-
-    /// <summary>Lists the references to something about to be deleted and returns how to resolve them (null = cancel).</summary>
-    Task<ReferenceGuardResult?> ShowReferenceGuardAsync(ReferenceGuardInput input);
-
-    /// <summary>Lets the user choose a fix per dangling reference; null = cancelled.</summary>
-    Task<IReadOnlyList<RepairChoice>?> ShowReferenceRepairAsync(ReferenceRepairInput input);
 }

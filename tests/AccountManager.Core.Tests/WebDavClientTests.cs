@@ -75,6 +75,7 @@ public class WebDavClientTests
         Assert.Equal("PROPFIND", request.Method.Method);
         Assert.Equal(Base, request.RequestUri!.AbsoluteUri);
         Assert.Equal("0", Assert.Single(request.Headers.GetValues("Depth")));
+        Assert.Equal("AIAccountManager-Sync", request.Headers.UserAgent.ToString());
         Assert.Equal("Basic", request.Headers.Authorization!.Scheme);
         Assert.Equal(Convert.ToBase64String(Encoding.UTF8.GetBytes("alice@example.com:app-password-secret")),
             request.Headers.Authorization.Parameter);

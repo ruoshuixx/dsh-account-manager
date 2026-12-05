@@ -64,7 +64,7 @@
               <RadioButton GroupName="ApiProtocol" Content="Responses" IsChecked="{Binding UseResponses, Mode=TwoWay}" />
             </StackPanel>
             <TextBlock Text="Chat Completions 调用 /chat/completions，Responses 调用 /responses；URL 填基础地址，不要追加接口路径。" Classes="subtitle" TextWrapping="Wrap" />
-            <CheckBox Content="附带 Fast 模型（优先处理，按更高单价计费）" IsChecked="{Binding UseFast, Mode=TwoWay}" IsVisible="{Binding ShowFastOption}" />
+            <CheckBox Content="OpenCode Fast（优先处理，按更高单价计费）" IsChecked="{Binding UseFast, Mode=TwoWay}" IsVisible="{Binding ShowFastOption}" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>

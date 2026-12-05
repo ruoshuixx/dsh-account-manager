@@ -358,6 +358,46 @@ public class DialogTests
         Assert.False(session.Disposed);
     }
 
+    [AvaloniaTheory]
+    [InlineData(CodexClientState.DesktopRunning, "切换并重启桌面版", "DesktopButton", CodexSwitchChoice.Desktop)]
+    [InlineData(CodexClientState.ServiceOnly, "切换并重启 Codex 后台服务", "CliButton", CodexSwitchChoice.CliOnly)]
+    [InlineData(CodexClientState.DesktopInstalledWithService, "切换并启动桌面版", "CliButton", CodexSwitchChoice.CliOnly)]
+    [InlineData(CodexClientState.DesktopInstalled, "切换并启动桌面版", "CancelButton", CodexSwitchChoice.Cancel)]
+    public async Task CodexSwitchExplainsTheDetectedClientAndReturnsTheChosenAction(
+        CodexClientState client, string action, string button, CodexSwitchChoice expected)
+    {
+        var owner = new Window();
+        owner.Show();
+        try
+        {
+            var pending = new DialogService(() => owner).ChooseCodexSwitchAsync(
+                new CodexSwitchInput("alice@example.test（团队 A）", false, client, string.Empty));
+            var dialog = Assert.Single(owner.OwnedWindows.OfType<CodexSwitchDialog>());
+            Assert.Equal("切换到 alice@example.test（团队 A）", dialog.FindControl<TextBlock>("AccountText")!.Text);
+            Assert.Equal(action, dialog.FindControl<TextBlock>("DesktopLabel")!.Text);
+            var warning = dialog.FindControl<TextBlock>("WarningText")!;
+            Assert.Equal(client != CodexClientState.DesktopInstalled, warning.IsVisible);
+            if (warning.IsVisible) { Assert.Contains("中断", warning.Text); }
+            dialog.FindControl<Button>(button)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(expected, await pending);
+        }
+        finally { owner.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ClosingCodexSwitchWithoutChoosingCancels()
+    {
+        var owner = new Window();
+        owner.Show();
+        try
+        {
+            var pending = CodexSwitchDialog.ShowAsync(owner, new("本地 API", true, CodexClientState.DesktopRunning, string.Empty));
+            owner.OwnedWindows.OfType<CodexSwitchDialog>().Single().Close();
+            Assert.Equal(CodexSwitchChoice.Cancel, await pending);
+        }
+        finally { owner.Close(); }
+    }
+
     [AvaloniaFact]
     public async Task SettingsDialogExposesWebDavSyncFieldsAndReturnsThem()
     {
@@ -367,10 +407,7 @@ public class DialogTests
         {
             var pending = SettingsDialog.ShowAsync(owner, new SettingsInput
             {
-                DshHome = string.Empty,
-                DshProfile = string.Empty,
                 AutoRefreshMinutes = 5,
-                AutoSwitchAccount = false,
                 WebDavUrl = "https://dav.example.com/dav/",
                 WebDavUsername = "alice@example.com",
                 WebDavPasswordStored = true,
@@ -398,35 +435,41 @@ public class DialogTests
     }
 
     [AvaloniaFact]
-    public async Task SettingsDialogShowsAndReturnsTheCodexAndOpenCodeRows()
+    public async Task SettingsDialogShowsAndReturnsAllConfiguredClientPaths()
     {
         var owner = new Window();
         owner.Show();
         try
         {
-            var pending = SettingsDialog.ShowAsync(owner, new SettingsInput { CodexHome = "/tmp/codex-x", OpenCodeCliPath = "/opt/oc/opencode" });
+            var pending = SettingsDialog.ShowAsync(owner, new SettingsInput { CodexHome = "/tmp/codex-x", OpenCodeCliPath = "/opt/oc/opencode", HermesHome = "/tmp/hermes" });
             var dialog = owner.OwnedWindows.OfType<SettingsDialog>().Single();
             dialog.UpdateLayout();
             Assert.Equal("/tmp/codex-x", dialog.FindControl<TextBox>("CodexHomeBox")!.Text);
             Assert.Equal("/opt/oc/opencode", dialog.FindControl<TextBox>("OpenCodeCliBox")!.Text);
+            Assert.Equal("/tmp/hermes", dialog.FindControl<TextBox>("HermesHomeBox")!.Text);
             Assert.Null(dialog.FindControl<CheckBox>("CliSwitchBox")); // the toolbar's switch target replaced the old tick
             Assert.NotNull(ToolTip.GetTip(dialog.FindControl<TextBox>("CodexHomeBox")!));
             Assert.NotNull(ToolTip.GetTip(dialog.FindControl<TextBox>("OpenCodeCliBox")!));
-            Assert.Equal(3, dialog.GetVisualDescendants().OfType<Button>().Count(b => b.Content?.ToString() == "浏览…"));
-            Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "OpenCode 命令路径");
+            Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "OpenCode 命令");
             dialog.FindControl<TextBox>("CodexHomeBox")!.Text = " /tmp/other ";
             dialog.FindControl<TextBox>("OpenCodeCliBox")!.Text = "  ";
+            dialog.FindControl<TextBox>("HermesHomeBox")!.Text = " /tmp/hermes/profiles/dev ";
             Click(dialog, "保存");
             var result = await pending;
             Assert.NotNull(result);
             Assert.Equal("/tmp/other", result!.CodexHome);
             Assert.Equal(string.Empty, result.OpenCodeCliPath);
+            Assert.Equal("/tmp/hermes/profiles/dev", result.HermesHome);
         }
         finally { owner.Close(); }
     }
 
-    [Fact]
-    public void AFirstRunStartsOnCodexAndAnOldFileWithoutATargetKeepsDsh()
+    [Theory]
+    [InlineData("")]
+    [InlineData(",\"SwitchTarget\":\"Dsh\"")]
+    [InlineData(",\"SwitchTarget\":\"Cindy\"")]
+    [InlineData(",\"SwitchTarget\":5")]
+    public void RemovedOrMissingSwitchTargetsFallBackToCodexWithoutLosingSettings(string target)
     {
         var settings = new AppSettings();
         Assert.Equal(AccountManager.Core.Accounts.SwitchTarget.Codex, settings.SwitchTarget);
@@ -438,16 +481,16 @@ public class DialogTests
         var path = Path.Combine(Path.GetTempPath(), "setOld-" + Guid.NewGuid().ToString("N")[..8] + ".json");
         try
         {
-            File.WriteAllText(path, "{\"DshHome\":\"/h\",\"CodexHome\":\"/c\",\"SwitchCodexCliToo\":true,\"AutoRefreshMinutes\":7}");
+            File.WriteAllText(path, "{\"DshHome\":\"/h\",\"CodexHome\":\"/c\",\"SwitchCodexCliToo\":true,\"AutoRefreshMinutes\":7" + target + "}");
             var store = new SettingsStore(path);
             var loaded = store.Load();
             Assert.Equal("/h", loaded.DshHome);
             Assert.Equal("/c", loaded.CodexHome);
             Assert.Equal(7, loaded.AutoRefreshMinutes);
-            Assert.Equal(AccountManager.Core.Accounts.SwitchTarget.Dsh, loaded.SwitchTarget);
+            Assert.Equal(AccountManager.Core.Accounts.SwitchTarget.Codex, loaded.SwitchTarget);
             store.Save(loaded);
             Assert.DoesNotContain("SwitchCodexCliToo", File.ReadAllText(path)); // the legacy flag is dropped on the next save
-            Assert.Contains("\"SwitchTarget\": \"Dsh\"", File.ReadAllText(path));
+            Assert.Contains("\"SwitchTarget\": \"Codex\"", File.ReadAllText(path));
 
             loaded.SwitchTarget = AccountManager.Core.Accounts.SwitchTarget.OpenCode;
             store.Save(loaded);
@@ -574,7 +617,7 @@ public class DialogTests
         var (owner, dialog, pending) = await OpenEditorAsync(new ApiConfigInput
         {
             ProviderId = "id", DisplayName = "OpenAI", BaseUrl = "https://api.openai.com/v1", Models = new[] { "gpt-6-astra" },
-            UseResponses = true, HasCredential = true, HasFast = true, FastTwinIds = new[] { "gpt-6-astra-fast" },
+            UseResponses = true, HasCredential = true, HasFast = true,
         });
         try
         {
@@ -621,7 +664,7 @@ public class DialogTests
             Assert.True(vm.ShowFastOption);
             Assert.True(vm.UseFast);
             Assert.Contains("max", vm.AutoConfigHint);
-            Assert.Contains(dialog.GetVisualDescendants().OfType<CheckBox>(), c => c.IsVisible && c.Content?.ToString()?.StartsWith("附带 Fast 模型") == true);
+            Assert.Contains(dialog.GetVisualDescendants().OfType<CheckBox>(), c => c.IsVisible && c.Content?.ToString()?.StartsWith("OpenCode Fast") == true);
 
             vm.ApiKey = "fake-key";
             await vm.SaveApiCommand.ExecuteAsync(null);
