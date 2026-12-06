@@ -28,7 +28,7 @@ namespace AccountManager.App.Tests;
 /// <summary>
 /// Account selection and switching with an isolated local vault, a temporary Codex home and an in-memory OpenCode.
 /// </summary>
-public sealed class SwitchTargetViewModelTests : IDisposable
+public sealed partial class SwitchTargetViewModelTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "dshT-" + Guid.NewGuid().ToString("N")[..10]);
     private readonly FakeOpenCode _openCode = new();
@@ -259,8 +259,8 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         File.WriteAllText(Path.Combine(changed, "config.yaml"), "model: {}");
         services.Settings.HermesHome = changed;
         await vm.WritePoolCommand.ExecuteAsync(null);
-        Assert.True(vm.HasPendingPoolChanges);
-        Assert.Contains(dialogs.Warnings, warning => warning.Contains("重新预览"));
+        Assert.False(vm.HasPendingPoolChanges);
+        Assert.Contains("核对目标档案未确认", Assert.Single(dialogs.Warnings));
         Assert.False(File.Exists(original));
         Assert.False(File.Exists(Path.Combine(changed, "auth.json")));
 
@@ -1178,18 +1178,25 @@ public sealed class SwitchTargetViewModelTests : IDisposable
         window.Show();
         try
         {
-            Button WriteButton()
+            (bool Visible, System.Windows.Input.ICommand? Command) WriteMenu()
             {
                 Dispatcher.UIThread.RunJobs();
                 window.UpdateLayout();
-                return Assert.Single(window.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible &&
-                    Equals(button.Content, "写入") && ReferenceEquals(button.DataContext, Row(vm, added.CredentialID)));
+                var more = Assert.Single(window.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible &&
+                    Equals(button.Content, "⋯") && button.DataContext is HermesRouteRowViewModel route && route.Api == Row(vm, added.CredentialID));
+                var flyout = Assert.IsType<MenuFlyout>(more.Flyout);
+                flyout.ShowAt(more);
+                Dispatcher.UIThread.RunJobs();
+                var item = Assert.Single(flyout.Items.OfType<MenuItem>(), item => Equals(item.Header, "只写入 Hermes，不设备用"));
+                var result = (item.IsVisible, item.Command);
+                flyout.Hide();
+                return result;
             }
 
             Assert.False(Row(vm, added.CredentialID).IsApiWritten);
-            var button = WriteButton();
-            Assert.True(button.IsEffectivelyEnabled);
-            await Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(button.Command).ExecuteAsync(null);
+            var item = WriteMenu();
+            Assert.True(item.Visible);
+            await Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(item.Command).ExecuteAsync(null);
 
             var provider = HermesApiSync.ProviderName(added.ProviderID);
             var entry = Assert.Single(JsonNode.Parse(File.ReadAllText(config))!["providers"]!.AsObject());
@@ -1198,7 +1205,7 @@ public sealed class SwitchTargetViewModelTests : IDisposable
             Assert.Equal(added.ProviderID, Assert.Single(new SettingsStore(_settingsPath).Load().SharedHermesApis[home]));
             Assert.Equal($"已写入 Hermes：测试 API（在 Hermes 中用 /model custom:{provider}:test-model 选择）", vm.StatusText);
             Assert.True(Row(vm, added.CredentialID).IsApiWritten);
-            Assert.True(WriteButton().IsEffectivelyEnabled);
+            Assert.False(WriteMenu().Visible);
             Assert.Equal("Hermes 已找到 · 池中 1 个号、1 个 API", vm.TargetStatusText);
             Assert.Equal(1, vm.PendingPoolCount);
             Assert.False(File.Exists(authPath));

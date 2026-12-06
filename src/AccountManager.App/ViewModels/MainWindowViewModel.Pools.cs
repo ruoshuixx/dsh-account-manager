@@ -74,7 +74,6 @@ internal sealed class PoolDraft
         + (PolicyIndex == Array.IndexOf(Policies, OriginalPolicy) ? 0 : 1);
 
     public bool Contains(PoolId id) => _order.Contains(id);
-    public bool CanLeave(PoolId id) => Snapshot.Target == SwitchTarget.Omp || !Snapshot.Members.Contains(id);
     public PoolRule Rule(PoolId id) => _edits.TryGetValue(id, out var rule) ? rule : OriginalRule(id);
     private PoolRule OriginalRule(PoolId id) => _policies.TryGetValue(id, out var p) ? new(p.ReservePct, p.ReclaimAbovePct) : default;
 
@@ -96,20 +95,20 @@ internal sealed class PoolDraft
 
     public void Leave(PoolId id)
     {
-        if (!CanLeave(id) || !_order.Remove(id)) return;
+        if (!_order.Remove(id)) return;
         _edits.Remove(id);
         if (_added.RemoveAll(a => a.Id == id) == 0) _removed.Add(id);
     }
 
     public void Move(PoolId id, int index)
     {
-        if (Snapshot.Target != SwitchTarget.Omp || index < 0 || index >= _order.Count || !_order.Remove(id)) return;
+        if (index < 0 || index >= _order.Count || !_order.Remove(id)) return;
         _order.Insert(index, id);
     }
 
     public string SetRule(PoolId id, string reserve, string reclaim)
     {
-        if (!Contains(id) || Snapshot.Target != SwitchTarget.Omp) return "此账号不在 OMP 池中。";
+        if (!Contains(id)) return "此账号不在 OMP 池中。";
         if (!ParsePercent(reserve, out var rv)) return "保留要在 0～100 之间。";
         if (!ParsePercent(reclaim, out var cv)) return "回切要在 0～100 之间。";
         var rule = new PoolRule(rv, cv);
@@ -140,7 +139,6 @@ internal sealed class PoolDraft
     {
         get
         {
-            if (Snapshot.Target != SwitchTarget.Omp) return "";
             if (DefaultReserve is null) return "默认保留要在 0～100 之间。";
             if (PolicyIndex < 0 || PolicyIndex >= Policies.Length) return "请选择保留区策略。";
             foreach (var id in _order)
@@ -151,20 +149,16 @@ internal sealed class PoolDraft
 
     public PoolWrite ToWrite()
     {
-        OmpRotation? rotation = null;
-        if (Snapshot.Target == SwitchTarget.Omp)
+        var policies = new List<OmpAccountPolicy>(_order.Count + _removed.Count);
+        for (var i = 0; i < _order.Count; i++)
         {
-            var policies = new List<OmpAccountPolicy>(_order.Count + _removed.Count);
-            for (var i = 0; i < _order.Count; i++)
-            {
-                var id = _order[i];
-                var rule = Rule(id);
-                policies.Add(new(id.Email, id.OrgId, MemberCount > 1 ? (_order.Count - i) * 100 : null, rule.Reserve, rule.Reclaim));
-            }
-            foreach (var id in _removed) policies.Add(new(id.Email, id.OrgId, null, null, null));
-            rotation = new(policies, DefaultReserve!.Value, Policies[PolicyIndex]);
+            var id = _order[i];
+            var rule = Rule(id);
+            policies.Add(new(id.Email, id.OrgId, MemberCount > 1 ? (_order.Count - i) * 100 : null, rule.Reserve, rule.Reclaim));
         }
-        return new(Snapshot.Target, Snapshot.Path, _added.ToArray(), _removed.ToArray(), rotation);
+        foreach (var id in _removed) policies.Add(new(id.Email, id.OrgId, null, null, null));
+        return new(Snapshot.Target, Snapshot.Path, _added.ToArray(), _removed.ToArray(),
+            new OmpRotation(policies, DefaultReserve!.Value, Policies[PolicyIndex]));
     }
 }
 
@@ -173,9 +167,9 @@ public sealed partial class MainWindowViewModel
     private PoolDraft? _pool;
     private int _poolGeneration;
     public string PoolReadError { get; private set; } = "";
-    public bool PoolAvailable => _pool?.Snapshot.Target == SelectedSwitchTarget && PoolReadError.Length == 0;
-    public int PoolMemberCount => _pool?.MemberCount ?? 0;
-    public int PoolApiCount => _pool?.Snapshot.Providers.Count ?? 0;
+    public bool PoolAvailable => (SwitchTargetHermes ? _hermes is not null : _pool?.Snapshot.Target == SelectedSwitchTarget) && PoolReadError.Length == 0;
+    public int PoolMemberCount => _hermes?.MemberCount ?? _pool?.MemberCount ?? 0;
+    public int PoolApiCount => (_hermes?.Snapshot ?? _pool?.Snapshot)?.Providers.Count ?? 0;
     public int PendingPoolCount { get; private set; }
     public bool HasPendingPoolChanges => PendingPoolCount != 0;
     public string PendingPoolText => HasPendingPoolChanges ? $"{PendingPoolCount} 项未写入" : "";
@@ -215,9 +209,14 @@ public sealed partial class MainWindowViewModel
             if (generation != _poolGeneration || target != SelectedSwitchTarget) return;
             if (HasPendingPoolChanges)
             {
-                if (_pool is { } draft && AppServices.SamePoolPath(draft.Snapshot.Path, snapshot.Path))
+                if (_hermes is { } hermes && AppServices.SamePoolPath(hermes.Snapshot.Path, snapshot.Path))
                 {
-                    draft.UpdateProviders(snapshot.Providers);
+                    hermes.Snapshot = hermes.Snapshot with { Providers = snapshot.Providers };
+                    ApplyPoolRows();
+                }
+                else if (_pool is { } omp && AppServices.SamePoolPath(omp.Snapshot.Path, snapshot.Path))
+                {
+                    omp.UpdateProviders(snapshot.Providers);
                     ApplyPoolRows();
                 }
                 return;
@@ -228,6 +227,7 @@ public sealed partial class MainWindowViewModel
         {
             if (generation != _poolGeneration || target != SelectedSwitchTarget || HasPendingPoolChanges) return;
             _pool = null;
+            _hermes = null;
             PoolReadError = $"{target.Display()} 读取失败：" + _services.Secrets.Redact(ex.Message);
             SetOmpExtras(null);
             _services.Log.Warn(PoolReadError);
@@ -237,7 +237,8 @@ public sealed partial class MainWindowViewModel
 
     internal void AcceptPoolRead(PoolSnapshot snapshot)
     {
-        _pool = CreatePoolDraft(snapshot);
+        _hermes = snapshot.Target == SwitchTarget.Hermes ? new(snapshot) : null;
+        _pool = snapshot.Target == SwitchTarget.Omp ? CreatePoolDraft(snapshot) : null;
         PoolReadError = "";
         SetOmpExtras(snapshot.Extras);
         var version = snapshot.Version is null ? "" : " " + snapshot.Version;
@@ -249,6 +250,7 @@ public sealed partial class MainWindowViewModel
     {
         ++_poolGeneration;
         _pool = null;
+        _hermes = null;
         PoolReadError = "";
         SetOmpExtras(null);
         ApplyPoolRows();
@@ -257,6 +259,7 @@ public sealed partial class MainWindowViewModel
     internal void DiscardPoolChanges()
     {
         if (_pool is not null) _pool = CreatePoolDraft(_pool.Snapshot);
+        if (_hermes is not null) _hermes = new(_hermes.Snapshot);
         ApplyPoolRows();
     }
 
@@ -269,6 +272,15 @@ public sealed partial class MainWindowViewModel
 
     internal void ApplyPoolRows()
     {
+        if (SwitchTargetHermes)
+        {
+            for (var i = 0; i < Accounts.Count; i++)
+                if (Accounts[i].PoolListIndex < 0) Accounts[i].PoolListIndex = i;
+            ApplyHermesRows();
+            UpdatePoolState();
+            return;
+        }
+        if (_hermesRows.Count > 0) _hermesRows.Clear();
         var draft = _pool;
         if (draft is not null && Accounts.Any(row => row.PoolListIndex < 0))
             draft.ObserveLocalRows(Accounts.Select(r => PoolId.FromRow(SelectedSwitchTarget, r.Row)).OfType<PoolId>());
@@ -281,10 +293,8 @@ public sealed partial class MainWindowViewModel
             var id = PoolId.FromRow(SelectedSwitchTarget, row.Row);
             var rank = id is { } key && ranks is not null ? ranks.GetValueOrDefault(key) : 0;
             var rule = rank > 0 ? draft!.Rule(id!.Value) : default;
-            row.IsApiWritten = row.IsApi && draft is not null && draft.Snapshot.Providers.Contains(
-                SwitchTargetHermes ? row.Row.Provider : "dsh-managed-" + row.Row.Provider);
-            row.SetPool(this, rank, order?.Count ?? 0, rule, id is not null && PoolAvailable,
-                rank > 0 && draft!.CanLeave(id!.Value));
+            row.IsApiWritten = row.IsApi && draft is not null && draft.Snapshot.Providers.Contains("dsh-managed-" + row.Row.Provider);
+            row.SetPool(this, rank, order?.Count ?? 0, rule, id is not null && PoolAvailable, rank > 0);
         }
         (int Group, int Rank, int Local) SortKey(AccountRowViewModel row) => SwitchTargetOmp
             ? (row.IsApi ? 2 : row.ShowPoolRank ? 0 : 1, row.PoolRank, row.PoolListIndex)
@@ -297,8 +307,13 @@ public sealed partial class MainWindowViewModel
                 if (!ReferenceEquals(Accounts[i], sorted[i])) Accounts.Move(Accounts.IndexOf(sorted[i]), i);
             break;
         }
-        PendingPoolCount = draft?.PendingCount ?? 0;
-        PoolValidationError = draft?.ValidationError ?? "";
+        UpdatePoolState();
+    }
+
+    internal void UpdatePoolState()
+    {
+        PendingPoolCount = _hermes?.PendingCount ?? _pool?.PendingCount ?? 0;
+        PoolValidationError = _hermes?.ValidationError ?? _pool?.ValidationError ?? "";
         OnPropertyChanged(nameof(PoolAvailable));
         OnPropertyChanged(nameof(PoolReadError));
         OnPropertyChanged(nameof(PoolMemberCount));
@@ -322,20 +337,22 @@ public sealed partial class MainWindowViewModel
     internal void JoinPool(AccountRowViewModel row)
     {
         if (EditableId(row) is not { } id) return;
-        _pool!.Join(id, row.Row.CredentialId);
+        if (_hermes is { } hermes) hermes.Join(row.Row.CredentialId);
+        else _pool!.Join(id, row.Row.CredentialId);
         ApplyPoolRows();
     }
 
     internal void LeavePool(AccountRowViewModel row)
     {
         if (EditableId(row) is not { } id) return;
-        _pool!.Leave(id);
+        if (_hermes is { } hermes) hermes.Leave(row.Row.CredentialId);
+        else _pool!.Leave(id);
         ApplyPoolRows();
     }
 
     internal string SetPoolRule(AccountRowViewModel row, string reserve, string reclaim)
     {
-        if (EditableId(row) is not { } id) return "账号或目标已改变，请重新打开规则。";
+        if (!EditableOmp || EditableId(row) is not { } id) return "账号或目标已改变，请重新打开规则。";
         var error = _pool!.SetRule(id, reserve, reclaim);
         if (error.Length == 0) ApplyPoolRows();
         return error;
@@ -343,14 +360,30 @@ public sealed partial class MainWindowViewModel
 
     internal void MovePoolBy(AccountRowViewModel row, int delta)
     {
-        if (!row.ShowPoolRank || EditableId(row) is not { } id) return;
+        if (!row.CanDragPoolRank || EditableId(row) is not { } id) return;
+        if (SwitchTargetHermes)
+        {
+            if (SortableHermesGroup(row.Row.CredentialId) is { } group)
+                MoveHermesAccount(group, row.Row.CredentialId, group.IndexOf(row.Row.CredentialId) + delta);
+            return;
+        }
         _pool!.Move(id, row.PoolRank - 1 + delta);
         ApplyPoolRows();
     }
 
     public void MovePoolBefore(AccountRowViewModel source, AccountRowViewModel destination)
     {
-        if (!source.ShowPoolRank || !destination.ShowPoolRank || !Accounts.Contains(destination) || EditableId(source) is not { } id) return;
+        if (!CanMovePoolBefore(source, destination) || EditableId(source) is not { } id) return;
+        if (SwitchTargetHermes)
+        {
+            if (SortableHermesGroup(source.Row.CredentialId) is { } group)
+            {
+                var from = group.IndexOf(source.Row.CredentialId);
+                var to = group.IndexOf(destination.Row.CredentialId);
+                MoveHermesAccount(group, source.Row.CredentialId, from < to ? to - 1 : to);
+            }
+            return;
+        }
         _pool!.Move(id, destination.PoolRank - (source.PoolRank < destination.PoolRank ? 2 : 1));
         ApplyPoolRows();
     }
@@ -359,6 +392,7 @@ public sealed partial class MainWindowViewModel
     private async Task WritePoolAsync()
     {
         if (!CanWritePool) return;
+        if (SwitchTargetHermes) { await WriteHermesDraftAsync(); return; }
         var draft = _pool!;
         var write = draft.ToWrite();
         var generation = ++_poolGeneration;
@@ -369,15 +403,10 @@ public sealed partial class MainWindowViewModel
             var snapshot = await _services.ReadPoolAsync(write.Target);
             if (generation != _poolGeneration || write.Target != SelectedSwitchTarget) return;
             if (!AppServices.SamePoolPath(snapshot.Path, write.Path) || write.Removed.Any(snapshot.Members.Contains)
-                || (write.Target == SwitchTarget.Omp && write.Added.Any(a => !snapshot.Members.Contains(a.Id))))
+                || write.Added.Any(a => !snapshot.Members.Contains(a.Id)))
                 throw new InvalidOperationException("账号池或目标目录回读不一致。");
             AcceptPoolRead(snapshot);
-            // A Hermes import can accept some selected records while skipping conflicts or invalid tokens.
-            // Keep only those unconfirmed additions as pending; never mark an unsuccessful import as saved.
-            foreach (var added in write.Added)
-                if (!snapshot.Members.Contains(added.Id)) _pool!.Join(added.Id, added.CredentialId);
-            if (write.Added.Any(a => !snapshot.Members.Contains(a.Id))) ApplyPoolRows();
-            StatusText = HasPendingPoolChanges ? result + " 部分登录未写入。" : result;
+            StatusText = result;
             _services.Log.Info(StatusText);
         }
         catch (Exception ex)

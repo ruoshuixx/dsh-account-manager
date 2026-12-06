@@ -100,7 +100,8 @@ public partial class MainWindow : Window
 
     private async void OnRankPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (sender is not Control { DataContext: AccountRowViewModel { ShowPoolRank: true } } handle
+        if (sender is not Control handle
+            || handle.DataContext is not (AccountRowViewModel { CanDragPoolRank: true } or HermesRouteRowViewModel { CanDrag: true })
             || !e.GetCurrentPoint(handle).Properties.IsLeftButtonPressed
             || handle.FindAncestorOfType<AccountColumns>() is not { } source
             || DataContext is not MainWindowViewModel { IsBusy: false }) { return; }
@@ -112,7 +113,7 @@ public partial class MainWindow : Window
         {
             // Never put an account identifier or credential on the native drag clipboard.
             var data = new DataTransfer();
-            data.Add(DataTransferItem.CreateText("OMP 账号排序"));
+            data.Add(DataTransferItem.CreateText("调整顺序"));
             await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
         }
         finally
@@ -125,9 +126,15 @@ public partial class MainWindow : Window
 
     private AccountColumns? RankDestination(DragEventArgs e)
     {
+        if (_dragSource is null || DataContext is not MainWindowViewModel { IsBusy: false } vm) { return null; }
         var row = (e.Source as Visual)?.FindAncestorOfType<AccountColumns>(includeSelf: true);
-        return _dragSource is not null && row != _dragSource && row?.DataContext is AccountRowViewModel { ShowPoolRank: true }
-            ? row : null;
+        if (row is null || row == _dragSource) { return null; }
+        return (_dragSource.DataContext, row.DataContext) switch
+        {
+            (AccountRowViewModel source, AccountRowViewModel destination) when vm.CanMovePoolBefore(source, destination) => row,
+            (HermesRouteRowViewModel { CanDrag: true }, HermesRouteRowViewModel { CanDrag: true }) => row,
+            _ => null,
+        };
     }
 
     private void MarkDropTarget(AccountColumns? row)
@@ -147,11 +154,17 @@ public partial class MainWindow : Window
 
     private void OnRankDrop(object? sender, DragEventArgs e)
     {
-        if (DataContext is MainWindowViewModel { IsBusy: false } vm
-            && _dragSource?.DataContext is AccountRowViewModel source
-            && RankDestination(e)?.DataContext is AccountRowViewModel destination)
+        if (DataContext is MainWindowViewModel vm && RankDestination(e) is { } row)
         {
-            vm.MovePoolBefore(source, destination);
+            switch (_dragSource?.DataContext, row.DataContext)
+            {
+                case (AccountRowViewModel source, AccountRowViewModel destination):
+                    vm.MovePoolBefore(source, destination);
+                    break;
+                case (HermesRouteRowViewModel source, HermesRouteRowViewModel destination):
+                    vm.MoveHermesRouteBefore(source, destination);
+                    break;
+            }
             e.Handled = true;
         }
         MarkDropTarget(null);

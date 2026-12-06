@@ -3,6 +3,7 @@ using AccountManager.App.ViewModels;
 using AccountManager.App.Views;
 using AccountManager.Core.Accounts;
 using AccountManager.Core.Actions;
+using AccountManager.Core.Hermes;
 using AccountManager.Core.Logging;
 using AccountManager.Core.Models;
 using AccountManager.Core.Pi;
@@ -11,7 +12,9 @@ using AccountManager.Core.Security;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -105,7 +108,7 @@ public sealed class CompactLayoutTests : IDisposable
         => new(new AccountRow
         {
             Key = id, Kind = AccountKind.Api, Label = name, Provider = "cockpit-" + id, Plan = "API Key", Status = "仅配置", StatusCode = "ConfiguredOnly",
-            BaseUrl = "https://gw.example.test/v1", Models = new List<string> { "a", "b" },
+            BaseUrl = "https://gw.example.test/v1", Models = ["a", "b"], ModelIds = ["a", "b"], CredentialId = id,
         }, vm);
 
     private static void Fill(MainWindowViewModel vm)
@@ -212,15 +215,26 @@ public sealed class CompactLayoutTests : IDisposable
         {
             window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
             vm.SelectSwitchTargetForTest(target);
-            if (target is SwitchTarget.Omp or SwitchTarget.Hermes)
+            if (target == SwitchTarget.Omp)
             {
-                var id = target == SwitchTarget.Omp ? new PoolId(LongEmail, "acct-c1") : new PoolId("", "c1");
                 vm.AcceptPoolRead(new PoolSnapshot(target, Path.Combine(_root, "pool"), null, 1,
-                    new HashSet<PoolId> { id }, new HashSet<string> { "cockpit-a1" },
-                    target == SwitchTarget.Omp ? new OmpRotation([new(LongEmail, "acct-c1", 100, 15, 100)], 10, "auto") : null,
-                    target == SwitchTarget.Omp ? new OmpExtras(false, false, -1) : null));
-                if (target == SwitchTarget.Omp) { vm.DefaultReserveText = "12"; }
-                else { vm.Accounts.First(r => r.CanJoinPool).JoinPoolCommand.Execute(null); }
+                    new HashSet<PoolId> { new(LongEmail, "acct-c1") }, new HashSet<string> { "cockpit-a1" },
+                    new OmpRotation([new(LongEmail, "acct-c1", 100, 15, 100)], 10, "auto"),
+                    new OmpExtras(false, false, -1)));
+                vm.DefaultReserveText = "12";
+            }
+            else if (target == SwitchTarget.Hermes)
+            {
+                const string codex = "openai-codex";
+                var order = new HermesCredentialPool(codex, [new("h2", LongTeamEmail), new("h1", LongEmail)], true, "");
+                var pool = new HermesCodexPool(order, [new("h2", "c2", true), new("h1", "c1", true)], true, null);
+                var routes = new HermesRoutingConfig(new(codex, "gpt-5.5"), [new("openrouter", "example/model", 0)],
+                    new Dictionary<string, string> { [codex] = "fill_first" },
+                    [new("openrouter", "OpenRouter", ["example/model", "example/other"]),
+                        new("external", "External Gateway", []) { UsedByModels = ["alias/model"] }]);
+                vm.AcceptPoolRead(new PoolSnapshot(target, Path.Combine(_root, "pool"), null, 2,
+                    new HashSet<PoolId> { new("", "c2"), new("", "c1") }, new HashSet<string>(), null, null)
+                    { Hermes = new HermesPoolSnapshot(pool, routes) });
             }
             vm.SelectAllVisibleChecked = true;
             vm.LogExpanded = true;
@@ -250,16 +264,61 @@ public sealed class CompactLayoutTests : IDisposable
 
             var area = LayoutProbe.ToWindow(scroller, window, new Rect(scroller.Bounds.Size));
             var menus = scroller.GetVisualDescendants().OfType<Button>().Where(b => AutomationProperties.GetName(b) == "更多操作").ToList();
-            Assert.Equal(vm.Accounts.Count, menus.Count);
-            Assert.All(menus, more => Assert.True(LayoutProbe.ToWindow(more, window, new Rect(more.Bounds.Size)).Right <= area.Right + 0.5));
-            foreach (var more in menus)
+            Assert.All(menus.Where(m => m.IsEffectivelyVisible),
+                more => Assert.True(LayoutProbe.ToWindow(more, window, new Rect(more.Bounds.Size)).Right <= area.Right + 0.5));
+            var accountMenus = menus.Where(b => b.DataContext is AccountRowViewModel).ToList();
+            Assert.Equal(vm.Accounts.Count(r => target != SwitchTarget.Hermes || r.IsCodex), accountMenus.Count);
+            foreach (var more in accountMenus)
             {
                 var actions = more.GetVisualParent<StackPanel>()!.Children.OfType<Button>().Where(b => b.IsVisible).ToList();
                 var row = Assert.IsType<AccountRowViewModel>(more.DataContext);
                 if (row.IsApi) { Assert.Same(row.WriteApiCommand, actions[0].Command); }
                 else { Assert.Same(row.RefreshCommand, actions[0].Command); }
             }
+            if (target == SwitchTarget.Hermes)
+            {
+                var rows = scroller.GetVisualDescendants().OfType<AccountColumns>().ToList();
+                var poolHeader = Assert.IsType<HermesRouteRowViewModel>(rows[0].DataContext);
+                Assert.True(poolHeader.IsPool);
+                Assert.Equal(new[] { "c2", "c1" }, rows.Skip(1).Take(2).Select(r => Assert.IsType<AccountRowViewModel>(r.DataContext).Key));
+                var settings = rows[0].GetVisualDescendants().OfType<ComboBox>().Where(c => c.IsEffectivelyVisible).ToList();
+                Assert.Equal("gpt-5.5", Assert.Single(settings, c => AutomationProperties.GetName(c) == "模型").SelectedItem);
+                Assert.NotNull(Assert.Single(settings, c => AutomationProperties.GetName(c) == "策略").SelectedItem);
+                var backup = Assert.Single(rows, r => r.DataContext is HermesRouteRowViewModel { Title: "OpenRouter" });
+                Assert.Equal("example/model", Assert.Single(backup.GetVisualDescendants().OfType<ComboBox>(), c => c.IsEffectivelyVisible).SelectedItem);
+                Assert.DoesNotContain(rows, r => r.DataContext is HermesRouteRowViewModel { Title: "External Gateway" });
+                var group = Assert.Single(rows, r => r.DataContext is HermesProvidersGroupRowViewModel);
+                var toggle = Assert.Single(group.GetVisualDescendants().OfType<Button>());
+                Assert.Equal("其他 Hermes 供应商（1）", AutomationProperties.GetName(toggle));
+                Assert.Equal("其中 1 个在 Hermes 切换模型时使用", ToolTip.GetTip(toggle));
+                LayoutProbe.AssertClean(window);
+
+                Assert.True(toggle.Focus());
+                window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
+                window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                rows = scroller.GetVisualDescendants().OfType<AccountColumns>().ToList();
+                var external = Assert.Single(rows, r => r.DataContext is HermesRouteRowViewModel { Title: "External Gateway" });
+                var inUse = Assert.Single(external.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == "在用");
+                Assert.Equal("Hermes 切换到这些模型时使用：alias/model", ToolTip.GetTip(inUse.GetVisualParent<Border>()!));
+                Assert.Contains(rows.SelectMany(r => r.GetVisualDescendants()).OfType<Button>(),
+                    b => b.IsEffectivelyVisible && Equals(b.Content, "加为备用"));
+                Assert.DoesNotContain(rows.SelectMany(r => r.GetVisualDescendants()).OfType<Button>(),
+                    b => b.IsEffectivelyVisible && Equals(ToolTip.GetTip(b), "修改保留和回切规则"));
+                var badge = Assert.Single(rows[0].GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == "主力");
+                Assert.Equal(Colors.White, Assert.IsAssignableFrom<ISolidColorBrush>(badge.Foreground).Color);
+            }
             LayoutProbe.AssertClean(window);
+            if (target == SwitchTarget.Hermes && Environment.GetEnvironmentVariable("ACCOUNT_MANAGER_UI_PREVIEW_DIR") is { Length: > 0 })
+            {
+                vm.SelectAllVisibleChecked = false;
+                vm.LogExpanded = false;
+                window.Height = 560;
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                DialogTests.CapturePreview(window, dark ? "hermes-inline-dark.png" : "hermes-inline-light.png");
+            }
         }
         finally { window.Close(); }
     }

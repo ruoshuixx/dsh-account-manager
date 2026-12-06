@@ -689,7 +689,7 @@ public class DialogTests
         Assert.False(vm.ShowFastOption);
     }
 
-    private static void CapturePreview(Window dialog, string name)
+    internal static void CapturePreview(Window dialog, string name)
     {
         var directory = Environment.GetEnvironmentVariable("ACCOUNT_MANAGER_UI_PREVIEW_DIR");
         if (string.IsNullOrWhiteSpace(directory)) { return; }

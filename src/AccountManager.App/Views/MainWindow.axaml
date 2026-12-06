@@ -15,6 +15,7 @@
     <Style Selector="Image.logo"><Setter Property="Width" Value="19" /><Setter Property="Height" Value="19" /></Style>
     <Style Selector="Grid.actions"><Setter Property="Width" Value="118" /></Style>
     <Style Selector=":is(Window).omp Grid.actions"><Setter Property="Width" Value="176" /></Style>
+    <Style Selector=":is(Window).hermes Grid.actions"><Setter Property="Width" Value="134" /></Style>
     <Style Selector="Button.icon">
       <Setter Property="Width" Value="25" /><Setter Property="Height" Value="25" />
       <Setter Property="MinHeight" Value="0" /><Setter Property="MinWidth" Value="0" />
@@ -46,8 +47,26 @@
     <Style Selector="views|AccountColumns.dragging"><Setter Property="Opacity" Value="0.45" /></Style>
     <Style Selector="Border.dropMarker"><Setter Property="IsVisible" Value="False" /></Style>
     <Style Selector="views|AccountColumns.dropAbove Border.dropMarker"><Setter Property="IsVisible" Value="True" /></Style>
-    <Style Selector="Border.hermesMember"><Setter Property="IsVisible" Value="False" /></Style>
-    <Style Selector=":is(Window).hermes Border.hermesMember.member"><Setter Property="IsVisible" Value="True" /></Style>
+    <Style Selector=":is(Window).hermes Button.joinRoute">
+      <Setter Property="Foreground" Value="{DynamicResource AccentHoverBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector=":is(Window).hermes Border.tableHeader"><Setter Property="Background" Value="{DynamicResource HeaderBrush}" /></Style>
+    <Style Selector="views|AccountColumns.route.primaryRoute"><Setter Property="Background" Value="{DynamicResource HeaderBrush}" /></Style>
+    <Style Selector="TextBlock.routeQuota"><Setter Property="IsVisible" Value="False" /></Style>
+    <Style Selector="views|AccountColumns.route.outside TextBlock.routeQuota"><Setter Property="IsVisible" Value="True" /></Style>
+    <Style Selector="views|AccountColumns.route.outside.poolRoute TextBlock.routeQuota"><Setter Property="IsVisible" Value="False" /></Style>
+    <Style Selector="Border.routeBadge.primaryRoute"><Setter Property="Background" Value="{DynamicResource AccentBrush}" /></Style>
+    <Style Selector="Border.routeBadge.primaryRoute ThemeVariantScope TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+    </Style>
+    <Style Selector="Grid.accountName"><Setter Property="Margin" Value="0,0,6,0" /></Style>
+    <Style Selector="Grid.hermesPoolName"><Setter Property="Margin" Value="14,0,6,0" /></Style>
+    <Style Selector="Border.rankHandle.draggable"><Setter Property="Cursor" Value="Hand" /></Style>
+    <Style Selector="Border.rankNumber"><Setter Property="Background" Value="{DynamicResource ChipAccentBgBrush}" /></Style>
+    <Style Selector="Border.rankNumber TextBlock"><Setter Property="Foreground" Value="{DynamicResource AccentHoverBrush}" /></Style>
+    <Style Selector="Border.rankHandle.quiet Border.rankNumber"><Setter Property="Background" Value="{DynamicResource ChipBgBrush}" /></Style>
+    <Style Selector="Border.rankHandle.quiet Border.rankNumber TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" /></Style>
     <Style Selector="ContentControl.quota.refreshing"><Setter Property="Opacity" Value="0.5" /></Style>
     <Style Selector="TextBlock.warning"><Setter Property="Foreground" Value="{DynamicResource CriticalBrush}" /></Style>
     <Style Selector="Ellipse.targetDot"><Setter Property="Fill" Value="{DynamicResource TextSecondaryBrush}" /></Style>
@@ -109,20 +128,25 @@
       </Border>
     </DataTemplate>
 
-    <DataTemplate x:Key="AccountRowTemplate" x:DataType="vm:AccountRowViewModel">
+  </Window.Resources>
+
+  <Window.DataTemplates>
+    <DataTemplate DataType="vm:AccountRowViewModel" x:DataType="vm:AccountRowViewModel">
       <views:AccountColumns MinHeight="41" Background="Transparent" IsVisible="{Binding IsVisible}" Classes.outside="{Binding IsOutsidePool}"
-                            DragDrop.AllowDrop="{Binding ShowPoolRank}">
+                            DragDrop.AllowDrop="{Binding CanDragPoolRank}">
         <Border Grid.ColumnSpan="6" Classes="dropMarker" Height="2" VerticalAlignment="Top" Background="{DynamicResource AccentBrush}" />
         <Border Width="3" HorizontalAlignment="Left" Background="{DynamicResource SuccessBrush}" IsVisible="{Binding IsCurrent}" />
         <CheckBox IsChecked="{Binding IsQuotaSelected}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="勾选账号或 API" />
-        <Grid Grid.Column="1" Classes="dim" Margin="0,0,6,0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+        <Grid Grid.Column="1" Classes="dim accountName" Classes.hermesPoolName="{Binding IsHermesPoolRow}"
+              ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="3">
-            <Border IsVisible="{Binding ShowPoolRank}" Background="Transparent" Padding="2,4" Cursor="Hand"
-                    PointerPressed="OnRankPressed" ToolTip.Tip="拖动调整顺序，也可在更多菜单中上下移动">
+            <Border IsVisible="{Binding ShowPoolRank}" Background="Transparent" Padding="2,4" Classes="rankHandle"
+                    Classes.draggable="{Binding CanDragPoolRank}" Classes.quiet="{Binding !CanDragPoolRank}"
+                    PointerPressed="OnRankPressed" ToolTip.Tip="{Binding PoolRankTip}">
               <StackPanel Orientation="Horizontal" Spacing="3">
                 <TextBlock Text="≡" Classes="muted" VerticalAlignment="Center" />
-                <Border CornerRadius="9" MinWidth="18" Height="18" Background="{DynamicResource ChipAccentBgBrush}">
-                  <TextBlock Text="{Binding PoolRank}" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource AccentHoverBrush}" />
+                <Border Classes="rankNumber" CornerRadius="9" MinWidth="18" Height="18">
+                  <TextBlock Text="{Binding PoolRank}" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="11" />
                 </Border>
               </StackPanel>
             </Border>
@@ -170,9 +194,9 @@
             <Button Classes="mini" Content="切换" Command="{Binding SwitchCommand}" IsVisible="{Binding CanSwitch}" ToolTip.Tip="{Binding SwitchTip}" />
             <Button Classes="mini" Classes.apiWritten="{Binding IsApiWritten}" Content="写入" Command="{Binding WriteApiCommand}"
                     IsVisible="{Binding ShowWriteApi}" IsEnabled="{Binding CanWriteApi}" ToolTip.Tip="{Binding WriteApiTip}" />
-            <Border Classes="chip success hermesMember" Classes.member="{Binding InPool}"><TextBlock Text="在池中" /></Border>
-            <Button Classes="mini" Content="加入" Command="{Binding JoinPoolCommand}" IsVisible="{Binding CanJoinPool}" />
-            <Button Classes="mini" IsVisible="{Binding ShowPoolRank}" Click="OnEditRule" ToolTip.Tip="修改保留和回切规则">
+            <Button Classes="mini joinRoute" Content="加入" Command="{Binding JoinPoolCommand}"
+                    IsVisible="{Binding ShowJoinPool}" IsEnabled="{Binding CanJoinPool}" ToolTip.Tip="{Binding PoolJoinTip}" />
+            <Button Classes="mini" IsVisible="{Binding ShowPoolRule}" Click="OnEditRule" ToolTip.Tip="修改保留和回切规则">
               <TextBlock Text="{Binding PoolRuleText, StringFormat='{}{0} ✎'}" MaxWidth="108" TextTrimming="CharacterEllipsis" />
             </Button>
             <Button Classes="icon" Command="{Binding ConfigureCommand}" IsVisible="{Binding IsApi}" ToolTip.Tip="配置 API" AutomationProperties.Name="配置 API"><PathIcon Data="{StaticResource IcoEdit}" /></Button>
@@ -181,11 +205,19 @@
                 <MenuItem Header="导出" Command="{Binding ExportRowCommand}" />
                 <MenuItem Header="上移" Command="{Binding MovePoolUpCommand}" IsVisible="{Binding CanMovePoolUp}" />
                 <MenuItem Header="下移" Command="{Binding MovePoolDownCommand}" IsVisible="{Binding CanMovePoolDown}" />
-                <MenuItem Header="{Binding}" Command="{Binding LeavePoolCommand}" IsVisible="{Binding CanLeavePool}">
+                <MenuItem Header="{Binding}" Command="{Binding LeavePoolCommand}">
+                  <MenuItem.IsVisible><MultiBinding Converter="{x:Static BoolConverters.And}">
+                    <Binding Path="CanLeavePool" /><Binding Path="!IsHermesPoolRow" />
+                  </MultiBinding></MenuItem.IsVisible>
                   <MenuItem.HeaderTemplate><DataTemplate x:DataType="vm:AccountRowViewModel"><StackPanel>
                     <TextBlock Text="{Binding PoolLeaveLabel}" />
                     <TextBlock Classes="detail" Text="{Binding PoolLeaveHint}" />
                   </StackPanel></DataTemplate></MenuItem.HeaderTemplate>
+                </MenuItem>
+                <MenuItem Header="{Binding PoolLeaveLabel}" Command="{Binding LeavePoolCommand}" ToolTip.Tip="{Binding PoolLeaveHint}">
+                  <MenuItem.IsVisible><MultiBinding Converter="{x:Static BoolConverters.And}">
+                    <Binding Path="CanLeavePool" /><Binding Path="IsHermesPoolRow" />
+                  </MultiBinding></MenuItem.IsVisible>
                 </MenuItem>
                 <Separator />
                 <MenuItem Header="删除" Command="{Binding DeleteCommand}" Foreground="{DynamicResource CriticalBrush}" ToolTip.Tip="从本程序删除；删除前会确认并做加密备份" />
@@ -195,7 +227,103 @@
         </Grid>
       </views:AccountColumns>
     </DataTemplate>
-  </Window.Resources>
+    <DataTemplate DataType="vm:HermesRouteRowViewModel" x:DataType="vm:HermesRouteRowViewModel">
+      <views:AccountColumns MinHeight="41" Classes="route" Classes.outside="{Binding !IsActive}" Classes.poolRoute="{Binding IsPool}"
+                            Classes.primaryRoute="{Binding IsPrimary}" DragDrop.AllowDrop="{Binding CanDrag}">
+        <Border Grid.ColumnSpan="6" Background="Transparent" />
+        <Border Grid.ColumnSpan="6" Classes="dropMarker" Height="2" VerticalAlignment="Top" Background="{DynamicResource AccentBrush}" />
+        <CheckBox IsVisible="{Binding IsApi}" IsChecked="{Binding Api.IsQuotaSelected, Mode=TwoWay}"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip.Tip="勾选 API" />
+        <Grid Grid.Column="1" Classes="dim" ColumnDefinitions="Auto,*" Margin="0,0,6,0" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="3" Margin="0,0,5,0"
+                      IsVisible="{Binding Badge, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <Border Classes="rankHandle" Classes.draggable="{Binding CanDrag}" Background="Transparent" Padding="2,4"
+                    PointerPressed="OnRankPressed" ToolTip.Tip="拖动调整供应商先后，也可在更多菜单中上下移动">
+              <TextBlock Text="≡" Classes="muted" VerticalAlignment="Center" />
+            </Border>
+            <Border Classes="chip routeBadge" Classes.primaryRoute="{Binding IsPrimary}" Classes.warn="{Binding !IsPrimary}"
+                    ToolTip.Tip="{Binding BadgeTip}">
+              <Panel>
+                <ThemeVariantScope RequestedThemeVariant="Light" IsVisible="{Binding IsPrimary}">
+                  <TextBlock Text="{Binding Badge}" />
+                </ThemeVariantScope>
+                <TextBlock Text="{Binding Badge}" IsVisible="{Binding !IsPrimary}" />
+              </Panel>
+            </Border>
+          </StackPanel>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
+            <TextBlock Classes="detail" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Detail}" />
+          </StackPanel>
+        </Grid>
+        <Grid Grid.Column="2" Grid.ColumnSpan="3" Classes.dim="{Binding !IsModelReferenced}" Margin="0,0,8,0" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <Border Classes="chip" Classes.success="{Binding IsModelReferenced}" ToolTip.Tip="{Binding TagTip}"
+                    IsVisible="{Binding Tag, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+              <TextBlock Text="{Binding Tag}" />
+            </Border>
+            <StackPanel Orientation="Horizontal" Spacing="5" IsVisible="{Binding ShowModel}">
+              <TextBlock Classes="detail" Text="模型" VerticalAlignment="Center" />
+              <ComboBox Width="132" MinHeight="25" Padding="5,2" FontSize="12" IsVisible="{Binding !NeedsModelInput}"
+                        ItemsSource="{Binding Models}" SelectedItem="{Binding SelectedModel, Mode=TwoWay}"
+                        ToolTip.Tip="用这个供应商时调用的模型" AutomationProperties.Name="模型">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="x:String"><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" /></DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <TextBox Width="132" MinHeight="25" Padding="5,2" FontSize="12" IsVisible="{Binding NeedsModelInput}"
+                       Text="{Binding SelectedModel, Mode=TwoWay}" ToolTip.Tip="输入用这个供应商时调用的模型"
+                       AutomationProperties.Name="模型" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="5" IsVisible="{Binding ShowStrategy}">
+              <TextBlock Classes="detail" Text="策略" VerticalAlignment="Center" />
+              <ComboBox Width="108" MinHeight="25" Padding="5,2" FontSize="12" ItemsSource="{Binding Strategies}"
+                        SelectedItem="{Binding SelectedStrategy, Mode=TwoWay}" ToolTip.Tip="{Binding StrategyTip}"
+                        AutomationProperties.Name="策略" />
+            </StackPanel>
+          </StackPanel>
+        </Grid>
+        <TextBlock Grid.Column="3" Classes="muted quota routeQuota" Text="—" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="4" Classes="muted quota routeQuota" Text="—" VerticalAlignment="Center" />
+        <Grid Grid.Column="5" Classes="actions">
+          <StackPanel Orientation="Horizontal" Spacing="3" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button Classes="mini joinRoute" Content="{Binding AddLabel}" Command="{Binding AddCommand}" IsVisible="{Binding CanAdd}"
+                    ToolTip.Tip="排到备用最后；未写入的 API 会一并写入 Hermes" />
+            <Button Classes="icon" Command="{Binding Api.ConfigureCommand}" IsVisible="{Binding IsApi}"
+                    ToolTip.Tip="配置 API" AutomationProperties.Name="配置 API"><PathIcon Data="{StaticResource IcoEdit}" /></Button>
+            <Button Classes="icon" Content="⋯" IsVisible="{Binding ShowMenu}" ToolTip.Tip="更多操作" AutomationProperties.Name="更多操作">
+              <Button.Flyout><MenuFlyout>
+                <MenuItem Header="上移" Command="{Binding MoveUpCommand}" IsVisible="{Binding CanMoveUp}" />
+                <MenuItem Header="下移" Command="{Binding MoveDownCommand}" IsVisible="{Binding CanMoveDown}" />
+                <MenuItem Header="设为主力" Command="{Binding SetPrimaryCommand}" IsVisible="{Binding CanSetPrimary}"
+                          ToolTip.Tip="其余供应商依次作为备用" />
+                <MenuItem Header="移出备用" Command="{Binding RemoveCommand}" IsVisible="{Binding CanRemove}"
+                          ToolTip.Tip="Hermes 里的供应商配置保留" />
+                <MenuItem Header="只写入 Hermes，不设备用" Command="{Binding Api.WriteApiCommand}" IsVisible="{Binding CanWriteOnly}"
+                          ToolTip.Tip="{Binding Api.WriteApiTip}" />
+                <MenuItem Header="导出" Command="{Binding Api.ExportRowCommand}" IsVisible="{Binding IsApi}" />
+                <Separator IsVisible="{Binding IsApi}" />
+                <MenuItem Header="删除" Command="{Binding Api.DeleteCommand}" IsVisible="{Binding IsApi}"
+                          Foreground="{DynamicResource CriticalBrush}" ToolTip.Tip="从本程序删除；删除前会确认并做加密备份" />
+              </MenuFlyout></Button.Flyout>
+            </Button>
+          </StackPanel>
+        </Grid>
+      </views:AccountColumns>
+    </DataTemplate>
+    <DataTemplate DataType="vm:HermesProvidersGroupRowViewModel" x:DataType="vm:HermesProvidersGroupRowViewModel">
+      <views:AccountColumns MinHeight="32">
+        <Button Grid.Column="1" Grid.ColumnSpan="5" Classes="toolbar mini" Margin="0,2"
+                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" VerticalAlignment="Center"
+                Command="{Binding ToggleCommand}" ToolTip.Tip="{Binding Tip}" AutomationProperties.Name="{Binding Title}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="{Binding Indicator}" />
+            <TextBlock Text="{Binding Title}" />
+          </StackPanel>
+        </Button>
+      </views:AccountColumns>
+    </DataTemplate>
+  </Window.DataTemplates>
 
   <!-- Zoom host: scales the whole layout down only when the work area is smaller than the designed
        minimum (see DialogWindowBounds.FitMainBounds). Without a zoom it is a pass-through. -->
@@ -231,7 +359,7 @@
           </RadioButton>
           <RadioButton x:Name="TargetHermesBox" Classes="target" GroupName="SwitchTarget" IsChecked="{Binding SwitchTargetHermes, Mode=TwoWay}" IsCheckedChanged="OnTargetBoxChanged" AutomationProperties.Name="Hermes">
             <ToolTip.Tip><StackPanel><TextBlock Text="Hermes" FontWeight="Bold" />
-              <TextBlock Text="订阅账号加入 Hermes 池，由 Hermes 轮换。" /><TextBlock Text="写入 API 后，在新会话中用 /model 选择。" />
+              <TextBlock Text="写入订阅登录或 API 后，可设置池内顺序和跨供应商备用模型。" />
             </StackPanel></ToolTip.Tip>
             <Image Classes="logo" Source="/Assets/targets/hermes.png" />
           </RadioButton>
@@ -298,7 +426,8 @@
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="0,2" IsVisible="{Binding !SupportsAccountSwitch}">
             <TextBlock Text="{Binding PendingPoolText}" Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center" FontSize="12" />
-            <Button x:Name="WritePoolButton" Classes="primary" Command="{Binding WritePoolCommand}" IsEnabled="{Binding CanWritePool}" Padding="7,4" FontSize="12">
+            <Button x:Name="WritePoolButton" Classes="primary" Command="{Binding WritePoolCommand}" IsEnabled="{Binding CanWritePool}"
+                    ToolTip.Tip="{Binding PoolWriteTip}" Padding="7,4" FontSize="12">
               <Panel><TextBlock Text="写入 OMP" IsVisible="{Binding SwitchTargetOmp}" /><TextBlock Text="写入 Hermes" IsVisible="{Binding SwitchTargetHermes}" /></Panel>
             </Button>
           </StackPanel>
@@ -358,7 +487,8 @@
           </Grid>
         </Border>
 
-        <Border Grid.Row="1" MaxWidth="{Binding #RowsScroller.Viewport.Width}" Padding="0,4,0,4" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="1" Classes="tableHeader" MaxWidth="{Binding #RowsScroller.Viewport.Width}" Padding="0,4,0,4"
+                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
         <views:AccountColumns>
           <CheckBox HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="{Binding SelectAllVisibleChecked, Mode=TwoWay}" ToolTip.Tip="全选 / 清除" AutomationProperties.Name="全选" />
           <TextBlock Grid.Column="1" Classes="colhead" Text="账号 / API" />
@@ -372,7 +502,7 @@
         </views:AccountColumns>
         </Border>
         <ScrollViewer x:Name="RowsScroller" Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-          <ItemsControl Classes="accountList" ItemsSource="{Binding Accounts}" ItemTemplate="{StaticResource AccountRowTemplate}" />
+          <ItemsControl Classes="accountList" ItemsSource="{Binding TableRows}" />
         </ScrollViewer>
       </Grid>
     </Border>

@@ -115,24 +115,6 @@ public sealed class PoolViewModelTests
         Assert.NotEmpty(draft.ValidationError);
     }
 
-    [Fact]
-    public void HermesCannotRemoveStoredLoginsButCanCancelAnUnwrittenAddition()
-    {
-        var first = new PoolId("", "vault-id-1");
-        var second = new PoolId("", "vault-id-2");
-        var snapshot = new PoolSnapshot(SwitchTarget.Hermes, "synthetic/auth.json", null, 5, new HashSet<PoolId> { first }, new HashSet<string>(), null, null);
-        var draft = new PoolDraft(snapshot, [first, second]);
-        draft.Leave(first);
-        Assert.False(draft.CanLeave(first));
-        Assert.True(draft.Contains(first));
-        draft.Join(second, second.OrgId);
-        Assert.Equal(6, draft.MemberCount);
-        Assert.Equal(new PoolAddition(second, second.OrgId), Assert.Single(draft.ToWrite().Added));
-        draft.Leave(second);
-        Assert.Equal(5, draft.MemberCount);
-        Assert.Equal(0, draft.PendingCount);
-    }
-
     [AvaloniaFact]
     public async Task RebuiltRowsRetainEditsAndSelectionSortWhileUnavailableTargetsDoNotOfferWrites()
     {

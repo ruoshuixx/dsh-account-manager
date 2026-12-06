@@ -250,9 +250,12 @@ public sealed partial class AppServices : IAddAccountServices
         if (Settings.SwitchTarget != SwitchTarget.Hermes || destination.AuthPath != expectedAuthPath)
             throw new DshException("Hermes 目标或主目录已改变，请重新预览。");
         if (preview is not null) return destination.Import(ImportService.SelectedCodexLogins(preview), ct);
-        var wanted = accountIds.ToHashSet(StringComparer.Ordinal);
-        var records = Vault.Load().Where(record => VaultCredentialMapper.IdOf(record) is { } id && wanted.Remove(id)).ToList();
-        if (wanted.Count > 0) throw new DshException("所选本地账号已不存在，请刷新后重新预览。");
+        var recordsById = Vault.Load().Where(record => VaultCredentialMapper.IdOf(record) is not null)
+            .ToLookup(record => VaultCredentialMapper.IdOf(record), StringComparer.Ordinal);
+        var records = new List<JsonObject>(accountIds.Count);
+        foreach (var id in accountIds.Distinct(StringComparer.Ordinal))
+            records.Add(recordsById[id].FirstOrDefault()
+                ?? throw new DshException("所选本地账号已不存在，请刷新后重新预览。"));
         return destination.Import(records, ct);
     }
 

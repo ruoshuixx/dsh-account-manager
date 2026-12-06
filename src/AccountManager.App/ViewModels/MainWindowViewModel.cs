@@ -222,6 +222,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         OnPropertyChanged(nameof(SwitchTargetPi));
         OnPropertyChanged(nameof(SwitchTargetOmp));
         OnPropertyChanged(nameof(SwitchTargetHermes));
+        OnPropertyChanged(nameof(TableRows));
+        OnPropertyChanged(nameof(PoolWriteTip));
         OnPropertyChanged(nameof(TargetAvailable));
         OnPropertyChanged(nameof(TargetStatusText));
         OnPropertyChanged(nameof(DisplayStatusText));

@@ -2,6 +2,7 @@ using AccountManager.Core.Accounts;
 using AccountManager.Core.Dsh;
 using AccountManager.Core.Models;
 using AccountManager.Core.Pi;
+using AccountManager.Core.Hermes;
 
 namespace AccountManager.App.Services;
 
@@ -22,7 +23,10 @@ internal readonly record struct PoolId(string Email, string OrgId)
 }
 
 internal sealed record PoolSnapshot(SwitchTarget Target, string Path, Version? Version, int Count,
-    IReadOnlySet<PoolId> Members, IReadOnlySet<string> Providers, OmpRotation? Rotation, OmpExtras? Extras);
+    IReadOnlySet<PoolId> Members, IReadOnlySet<string> Providers, OmpRotation? Rotation, OmpExtras? Extras)
+{
+    public HermesPoolSnapshot? Hermes { get; init; }
+}
 internal sealed record PoolAddition(PoolId Id, string CredentialId);
 internal sealed record PoolWrite(SwitchTarget Target, string Path, IReadOnlyList<PoolAddition> Added,
     IReadOnlyList<PoolId> Removed, OmpRotation? Rotation);
@@ -50,9 +54,14 @@ public sealed partial class AppServices
     private PoolSnapshot ReadHermesPool()
     {
         var store = ResolveHermesStore();
-        var (count, ids) = store.ReadMembership(Vault.Load());
-        var apis = HermesApis(Path.GetDirectoryName(store.AuthPath)!).ReadManaged();
-        return new(SwitchTarget.Hermes, store.AuthPath, null, count, ids.Select(id => new PoolId("", id)).ToHashSet(), apis, null, null);
+        var home = Path.GetDirectoryName(store.AuthPath)!;
+        var pool = store.ReadCodexPool(Vault.Load());
+        var config = new HermesRoutingStore(Backups, home).Read();
+        var apis = HermesApis(home).ReadManaged();
+        var members = pool.Members.Select(m => m.LocalId).OfType<string>().Select(id => new PoolId("", id)).ToHashSet();
+        if (pool.SingletonLocalId is { } singleton) members.Add(new("", singleton));
+        return new(SwitchTarget.Hermes, store.AuthPath, null, pool.Members.Count + (pool.SingletonLocalId is null ? 0 : 1),
+            members, apis, null, null) { Hermes = new(pool, config) };
     }
 
     private OmpExtras? ReadPoolExtras(OmpStore omp)
@@ -79,11 +88,6 @@ public sealed partial class AppServices
     internal string WritePool(PoolWrite changes)
     {
         if (Settings.SwitchTarget != changes.Target) throw new DshException("目标已改变，请重新读取账号池。");
-        if (changes.Target == SwitchTarget.Hermes)
-        {
-            var result = ImportHermes(changes.Path, null, changes.Added.Select(a => a.CredentialId).ToList());
-            return $"Hermes：新增 {result.Added}，已存在 {result.Existing}，主目录已存在 {result.InRoot}，无效 {result.Invalid}，冲突 {result.Conflicts}。";
-        }
         var omp = RequireOmpPool(changes.Path);
         if (changes.Added.Count > 0)
         {

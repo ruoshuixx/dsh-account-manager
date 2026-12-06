@@ -61,13 +61,24 @@ public sealed partial class MainWindowViewModel
         {
             if (target == SwitchTarget.Hermes)
             {
-                outcome = await Task.Run(() => _services.WriteHermesApiAsync(row.Row.Provider));
+                var draft = _hermes;
+                outcome = await Task.Run(async () =>
+                {
+                    var result = await _services.WriteHermesApiAsync(row.Row.Provider).ConfigureAwait(false);
+                    PersistSettings();
+                    return result;
+                });
+                if (draft is not null && HasPendingPoolChanges)
+                {
+                    var revision = await Task.Run(() => _services.ReadHermesAfterProviderSync(draft.Snapshot.Path, draft.Config));
+                    draft.Snapshot = draft.Snapshot with { Hermes = draft.Snapshot.Hermes! with { Config = revision } };
+                }
             }
             else
             {
                 outcome = await Task.Run(() => _services.ImportToTargetAsync(target, [], [row.Row.Provider]));
             }
-            if (target is SwitchTarget.Omp or SwitchTarget.Hermes) PersistSettings();
+            if (target == SwitchTarget.Omp) PersistSettings();
         }
         catch (Exception ex) { outcome = _services.Secrets.Redact(ex.Message); }
         finally { IsBusy = false; }

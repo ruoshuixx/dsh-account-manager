@@ -17,8 +17,8 @@ public sealed record HermesImportResult(int Added, int Existing, int ExpiredAcce
     public int InRoot { get; init; }
 }
 
-/// <summary>Appends independent Codex OAuth entries using Hermes's auth.json v1 write protocol.</summary>
-public sealed class HermesAccountStore
+/// <summary>Manages persisted credential pools using Hermes's auth.json v1 write protocol.</summary>
+public sealed partial class HermesAccountStore
 {
     private const string Provider = "openai-codex";
     private const string BaseUrl = "https://chatgpt.com/backend-api/codex";
@@ -223,12 +223,9 @@ public sealed class HermesAccountStore
         ct.ThrowIfCancellationRequested();
         CheckDirectoryPath(home);
         RejectLink(AuthPath);
-        var json = store.ToJsonString();
         try
         {
-            WriteStore(AuthPath, json, exists: raw is not null);
-            if (!OperatingSystem.IsWindows()) SyncDirectory(home);
-            if (!JsonNode.DeepEquals(ReadStore(AuthPath).Store, store)) throw InvalidStore();
+            WriteAndVerifyStore(store, exists: raw is not null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DshException)
         {
@@ -256,27 +253,36 @@ public sealed class HermesAccountStore
     private readonly record struct Login(string Access, string Refresh, Principal Identity)
     {
         public bool Matches(string access, string refresh, Principal identity)
-            => Access == access || Refresh == refresh || (identity.Known && Identity.Key == identity.Key);
+            => (Access.Length > 0 && Access == access) || (Refresh.Length > 0 && Refresh == refresh) ||
+               (identity.Known && Identity.Key == identity.Key);
     }
 
-    private static IEnumerable<Login> Entries(JsonArray? pool, JsonObject? singleton)
+    private static Login? PoolLogin(JsonNode? row)
+    {
+        var refresh = JsonMerge.GetString(row, "refresh_token") ?? "";
+        return refresh.Length > 0 || JsonMerge.GetString(row, "auth_type") == "oauth" ? ReadLogin(row, refresh) : null;
+    }
+
+    private static Login? ReadLogin(JsonNode? row, string refresh)
+    {
+        var access = JsonMerge.GetString(row, "access_token") ?? "";
+        return access.Length > 0 || refresh.Length > 0 ? new Login(access, refresh, IdentityOf(Jwt.ReadPayload(access))) : null;
+    }
+
+    private static Login? ProviderLogin(JsonObject? provider)
+    {
+        var tokens = ObjectAt(provider, "tokens");
+        return ReadLogin(tokens, JsonMerge.GetString(tokens, "refresh_token") ?? "");
+    }
+
+    private static IEnumerable<Login> Entries(JsonArray? pool, Login? singleton)
     {
         if (pool is not null)
         {
-            foreach (var entry in pool)
-            {
-                var refresh = JsonMerge.GetString(entry, "refresh_token") ?? "";
-                if (refresh.Length == 0 && JsonMerge.GetString(entry, "auth_type") != "oauth") continue;
-                var access = JsonMerge.GetString(entry, "access_token") ?? "";
-                if (access.Length > 0 || refresh.Length > 0) yield return new(access, refresh, IdentityOf(Jwt.ReadPayload(access)));
-            }
+            foreach (var row in pool)
+                if (PoolLogin(row) is { } login) yield return login;
         }
-        if (singleton is not null)
-        {
-            var access = JsonMerge.GetString(singleton, "access_token") ?? "";
-            var refresh = JsonMerge.GetString(singleton, "refresh_token") ?? "";
-            if (access.Length > 0 || refresh.Length > 0) yield return new(access, refresh, IdentityOf(Jwt.ReadPayload(access)));
-        }
+        if (singleton is { } providerLogin) yield return providerLogin;
     }
 
     private static long EntryPriority(JsonNode? entry)
@@ -291,19 +297,22 @@ public sealed class HermesAccountStore
         return entries;
     }
 
-    private static (JsonArray? LocalPool, IEnumerable<Login> Visible, IEnumerable<Login> HiddenRoot, bool WouldShadowRoot)
+    private static (JsonArray? LocalPool, JsonArray? EffectivePool, Login? Singleton,
+        IEnumerable<Login> Visible, IEnumerable<Login> HiddenRoot, bool WouldShadowRoot)
         ViewOf(JsonObject? local, JsonObject? root)
     {
         var localPool = GetPool(local);
         var rootPool = GetPool(root);
         var ownsPool = localPool is { Count: > 0 };
         var localProvider = ObjectAt(ObjectAt(local, "providers"), Provider);
-        var rootTokens = ObjectAt(ObjectAt(ObjectAt(root, "providers"), Provider), "tokens");
+        var rootSingleton = ProviderLogin(ObjectAt(ObjectAt(root, "providers"), Provider));
         var inheritsSingleton = !ownsPool && localProvider is null;
-        var visible = Entries(ownsPool ? localPool : rootPool, inheritsSingleton ? rootTokens : ObjectAt(localProvider, "tokens"));
-        var hiddenRoot = Entries(ownsPool ? rootPool : null, inheritsSingleton ? null : rootTokens);
-        var wouldShadow = !ownsPool && (rootPool is { Count: > 0 } || (inheritsSingleton && Entries(null, rootTokens).Any()));
-        return (localPool, visible, hiddenRoot, wouldShadow);
+        var singleton = inheritsSingleton ? rootSingleton : ProviderLogin(localProvider);
+        var effectivePool = ownsPool ? localPool : rootPool ?? localPool;
+        var visible = Entries(effectivePool, singleton);
+        var hiddenRoot = Entries(ownsPool ? rootPool : null, inheritsSingleton ? null : rootSingleton);
+        var wouldShadow = !ownsPool && (rootPool is { Count: > 0 } || (inheritsSingleton && rootSingleton is not null));
+        return (localPool, effectivePool, singleton, visible, hiddenRoot, wouldShadow);
     }
 
     private static JsonObject? ObjectAt(JsonObject? parent, string key)
@@ -335,11 +344,38 @@ public sealed class HermesAccountStore
         }
     }
 
+    private void WriteAndVerifyStore(JsonObject store, bool exists)
+    {
+        WriteStore(AuthPath, store.ToJsonString(), exists);
+        if (!OperatingSystem.IsWindows()) SyncDirectory(Path.GetDirectoryName(AuthPath)!);
+        if (!JsonNode.DeepEquals(ReadStore(AuthPath).Store, store)) throw InvalidStore();
+    }
+
     private static void WriteStore(string path, string json, bool exists)
     {
+        var temp = new FileInfo(path + "." + Guid.NewGuid().ToString("N") + ".tmp");
         if (!OperatingSystem.IsWindows())
         {
-            DshAtomicWrite.WriteText(path, json, directoryMode: null);
+            // The profile directory must already exist; never recreate a removed profile.
+            try
+            {
+                using (var stream = temp.Open(new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                    UnixCreateMode = DshAtomicWrite.PrivateFileMode,
+                }))
+                {
+                    stream.Write(Encoding.UTF8.GetBytes(json));
+                    stream.Flush(flushToDisk: true);
+                }
+                File.SetUnixFileMode(temp.FullName, DshAtomicWrite.PrivateFileMode);
+                File.Move(temp.FullName, path, overwrite: exists);
+            }
+            catch
+            {
+                TryDeleteTemp(temp);
+                throw;
+            }
             return;
         }
 
@@ -350,7 +386,6 @@ public sealed class HermesAccountStore
         var security = new FileSecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl, AccessControlType.Allow));
-        var temp = new FileInfo(path + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             using (var stream = temp.Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, FileOptions.None, security))
@@ -363,9 +398,14 @@ public sealed class HermesAccountStore
         }
         catch
         {
-            try { temp.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            TryDeleteTemp(temp);
             throw;
         }
+    }
+
+    private static void TryDeleteTemp(FileInfo temp)
+    {
+        try { temp.Delete(); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
     private static void SyncDirectory(string path)

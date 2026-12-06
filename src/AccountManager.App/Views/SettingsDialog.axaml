@@ -10,7 +10,7 @@
   <Window.Resources>
     <x:String x:Key="CodexHomeHelp">切换目标选“Codex”时写入这里的 auth.json（Codex CLI 与桌面版共用；桌面版已打开时需重启才生效）。留空自动使用环境变量 CODEX_HOME 或 ~/.codex（Windows 为 %USERPROFILE%\.codex）。目录不存在时不会创建；凭据存在系统密钥环（cli_auth_credentials_store = keyring）时不处理。</x:String>
     <x:String x:Key="OpenCodeHelp">切换目标选“OpenCode”时通过 OpenCode 的命令行（opencode api）写入账号。留空自动检测桌面版附带的 CLI；检测失败时可手动选择 opencode 或 opencode-cli 可执行文件。</x:String>
-    <x:String x:Key="HermesHomeHelp">要写入的 Hermes 主目录或档案目录。留空使用 HERMES_HOME 或系统默认目录（Linux：~/.hermes，Windows：%LOCALAPPDATA%\hermes）。只导入 Codex 订阅登录。</x:String>
+    <x:String x:Key="HermesHomeHelp">选择 Hermes 主目录或档案目录。留空使用 HERMES_HOME 或系统默认目录。账号池、API 写入和「轮换与备用」均使用这个档案。</x:String>
     <x:String x:Key="RefreshHelp">按固定间隔查询当前订阅账号的额度；没有当前订阅账号时查询列表中的订阅账号。不会切换账号。</x:String>
     <x:String x:Key="WebDavHelp">上传把主界面勾选的账号导出为带时间戳的 JSON；下载取最新文件进入导入预览。请使用 HTTPS 和可信服务端。坚果云等需要第三方应用密码，不要填写登录密码。</x:String>
   </Window.Resources>

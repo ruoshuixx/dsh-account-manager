@@ -14,7 +14,7 @@
 - **读取目标配置**：用左侧图标选择目标后自动读取。连接状态在底栏，路径和数量在「日志」中；读取不会推送更改。
 - **外观**：左侧底部打开「设置 → 外观」，可选「跟随系统」（默认）、「浅色」或「深色」。悬停在目标图标上可查看用法，完整选号规则见「OMP 设置」。
 - **导入文件**：「＋ 添加 → 从文件导入…」预览 Cockpit 文件，勾选后确认。Hermes 只导入订阅登录；其他目标先更新本地账号库。Codex 和 Pi 只有一个当前登录，同时导入多个登录时只存入管理器。
-- **切号或写入 API**：Codex、OpenCode、Pi 的订阅行可点「切换」，当前账号也可重新切换。五个目标的 API 行都有「写入」：高亮表示目标已存有该供应商，点击可重新同步。Codex 可保存多个供应商，但写入会切换当前供应商；检测到桌面版或服务时，可选择随切换启动或重启，也可只切换 CLI 或取消。
+- **切号或写入 API**：Codex、OpenCode、Pi 的订阅行可点「切换」，当前账号也可重新切换。Codex、OpenCode、Pi、OMP 的 API 行可点「写入」；高亮表示目标已存有该供应商，点击可重新同步。Codex 可保存多个供应商，但写入会切换当前供应商；检测到桌面版或服务时，可选择随切换启动或重启，也可只切换 CLI 或取消。
   - **Codex**：把账号写进 `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`，设置里可改目录；Codex CLI 与桌面版共用这个文件，已打开的桌面版需重启才生效）。写之前先加密备份、原子替换并保持 0600、保留文件里其它键；目录不存在（不会创建）、凭据存在系统密钥环、文件只读 / 格式不认识 / 是 API Key 登录时，切号失败并说明原因，什么都不改。
   - **OpenCode**：通过 OpenCode 的命令行（`opencode api …`）把账号设为 OpenCode 里 `openai` 的当前 OAuth 凭据：OpenCode 里已有同一账号的凭据就复用（账号库的令牌更新时先换成新令牌）再激活，没有就新建并激活。需要已安装 OpenCode；找不到命令行时切号失败并提示，设置里的“OpenCode 命令路径”可手动指定（留空自动检测）。
   - **OpenCode 速度选项（Fast）**：同步 API 时，如果装的 OpenCode 不低于 2.0，本工具会在 `opencode.json` 的 `providers.openai`（ChatGPT 订阅登录用的内置提供商）里，给 GPT-6.2 Astra / Sol、GPT-6.1 Sol / Terra、GPT-6 Astra / Luna 各加 `low-fast`、`medium-fast`、`high-fast`、`xhigh-fast`、`max-fast` 五个变体：设置照抄 OpenCode 自己的同强度变体，再加 `service_tier: "priority"`（Codex 的 Fast 用的就是它）。这样不依赖 OpenCode 能否下载 models.dev 目录。已有的同名变体不会被改。OpenCode 不低于 2.4.1 时还会打开 `experimental.model_speeds`（OpenCode 自带的速度选项，要能下载 models.dev 才有内容）；你自己设过的值（包括 `false`）不会被改。写前照常备份。
@@ -23,6 +23,7 @@
   - **Pi**：把账号写进 pi 的 `auth.json`（`PI_CODING_AGENT_DIR` 指定的目录，默认 `~/.pi/agent`，Windows 为 `%USERPROFILE%\.pi\agent`）里的 `openai-codex`，也就是 pi `/login` 里“OpenAI (ChatGPT Plus/Pro)”那种登录，和 Codex CLI 用同一种令牌。文件里其它内容（别的供应商、API Key）原样保留；写前加 pi 自己的文件锁（`auth.json.lock`）、先做加密备份，写后回读核对。正在运行的 pi 会自动读取新登录，无需重启。没装 pi（没有它的目录）时切号失败并提示，不会替你创建目录。
   - **API 同步给 pi**：仅勾选导入的 API 写进 pi 的 `models.json`（自定义供应商：地址、协议 `openai-responses` / `openai-completions`、模型列表），Key 以 `api_key` 存进 pi 的 `auth.json`，不明文写进 `models.json`。推理档位按模型实际支持的写成 pi 的 `thinkingLevelMap`；上下文和最大输出沿用这里记录的值，官方 OpenAI GPT-6 和 DeepSeek 缺省时按官方上限补上。只增删本工具写过的供应商和 Key，你在 pi 里自己加的不动；未勾选的供应商保持不变。写前备份，`auth.json` 照样加 pi 的锁。没装 pi 时跳过。在 pi 里用 `/model` 选用（看名字里的“API · 供应商名”）。Fast 暂不同步给 pi。
   - **Hermes**：可从已有账号或同一个 Cockpit JSON 批量导入多个 Codex 登录。直接追加到指定 Hermes `auth.json` 的账号池，不改原 JSON、本地账号库、已有 Hermes 账号或轮换顺序，也无需重新登录。访问令牌过期时，会提示交给 Hermes 尝试续期。设置可指定 Hermes 主目录或档案目录；先在预览核对路径。如该档案继承主目录的登录，请选择主目录导入，避免遮蔽原有账号。使用原生 ChatGPT/Codex 订阅模式；同一份登录不要同时交给 Hermes 和其他客户端续期。
+  - **Hermes 主表设置**：主表按主力、备用顺序显示供应商，可直接选择模型、拖动调序、设为主力或移出备用。Codex 订阅池可加入和移出符合条件的账号，选号策略为「按优先顺序」时可调整池内顺序。改完点「写入 Hermes」一起保存；API 行的「只写入 Hermes，不设备用」不会启用备用。使用付费备用可能产生费用。
   - **API 统一标记**：供应商和模型显示名含「API」，便于区分订阅和 API，不改供应商编号、Key、地址或模型 ID。
   - **共用账号的风险**：同一个 refresh token 被多个客户端同时用，一个客户端刷新后，其他客户端可能收到 `refresh_token_reused`。手动切换到另一个受支持的客户端正在使用的账号时会提示。
   - 切号前会吸收受支持客户端中较新的令牌。账号列表的「当前」标记随目标变化；OMP 由自己调度，不显示单一当前账号。
