@@ -50,6 +50,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         _services.Log.EntryWritten += (_, entry) => OnLog(entry);
         _autoRefreshMinutes = Math.Max(1, services.Settings.AutoRefreshMinutes);
         _logExpanded = services.Settings.LogExpanded;
+        _ompPoolRow = new(services.Settings.OmpPoolCollapsed, collapsed =>
+        {
+            services.Settings.OmpPoolCollapsed = collapsed;
+            PersistSettings();
+            ApplyOmpRows();
+            OnPropertyChanged(nameof(SelectAllVisibleChecked));
+        });
+        HermesPoolRow = new(services.Settings.HermesPoolCollapsed, collapsed =>
+        {
+            services.Settings.HermesPoolCollapsed = collapsed;
+            PersistSettings();
+            ApplyHermesRows();
+            OnPropertyChanged(nameof(SelectAllVisibleChecked));
+        });
+        _ompRows.Add(_ompPoolRow);
 
         _autoRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(AutoRefreshMinutes) };
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTickAsync();
@@ -196,8 +211,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     /// <summary>Ticking a box selects its target; un-ticking the selected one is refused (it stays ticked).</summary>
     private async void SelectSwitchTarget(SwitchTarget target, bool ticked)
     {
-        if (ticked && SelectedSwitchTarget != target && !IsBusy && await ConfirmDiscardPoolAsync())
+        if (ticked && SelectedSwitchTarget != target && !IsBusy
+            && (SwitchTargetHermes ? !_confirmingDiscard : await ConfirmDiscardPoolAsync()))
         {
+            if (SwitchTargetHermes && _hermes is not null) _suspendedHermes = _hermes;
             _services.Settings.SwitchTarget = target;
             ResetPoolState();
             _switchTargetAvailable = false;
@@ -229,6 +246,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         OnPropertyChanged(nameof(DisplayStatusText));
         OnPropertyChanged(nameof(HasStatusWarning));
         foreach (var row in Accounts) { row.NotifySwitchTargetChanged(); }
+        OnPropertyChanged(nameof(SelectAllVisibleChecked));
     }
 
     private void OnLog(Core.Logging.LogEntry entry)
@@ -467,7 +485,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             var any = false;
             foreach (var row in Accounts)
             {
-                if (!row.IsVisible) { continue; }
+                if (!IsTableAccountVisible(row)) { continue; }
                 if (!row.IsQuotaSelected) { return false; }
                 any = true;
             }
@@ -475,7 +493,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
         }
         set
         {
-            foreach (var row in Accounts.Where(a => a.IsVisible)) { row.IsQuotaSelected = value; }
+            foreach (var row in Accounts.Where(IsTableAccountVisible)) { row.IsQuotaSelected = value; }
         }
     }
 
@@ -627,7 +645,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
     private async Task DeleteSelectedAsync()
     {
         if (IsBusy) { return; }
-        var rows = Accounts.Where(a => a.IsQuotaSelected && a.IsVisible).ToList();
+        var rows = Accounts.Where(a => a.IsQuotaSelected && IsTableAccountVisible(a)).ToList();
         if (rows.Count == 0)
         {
             StatusText = "请先勾选要删除的账号或 API。";

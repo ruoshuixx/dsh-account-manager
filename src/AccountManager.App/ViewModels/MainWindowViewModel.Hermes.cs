@@ -9,22 +9,14 @@ namespace AccountManager.App.ViewModels;
 public sealed partial class MainWindowViewModel
 {
     private HermesInlineDraft? _hermes;
+    private HermesInlineDraft? _suspendedHermes;
     private readonly ObservableCollection<object> _hermesRows = [];
+    private readonly HermesSectionRowViewModel _hermesOrderHeader = new("尝试顺序");
+    private readonly HermesSectionRowViewModel _hermesProvidersHeader = new("可选供应商");
     private HermesProvidersGroupRowViewModel? _hermesProvidersGroup;
-    public IEnumerable TableRows => SwitchTargetHermes ? _hermesRows : Accounts;
+    internal SubscriptionPoolRowViewModel HermesPoolRow { get; }
     public string? PoolWriteTip => SwitchTargetHermes ? "备份后保存池、顺序、策略和备用；不发模型请求" : null;
     internal string HermesStrategy => _hermes?.Strategy ?? "fill_first";
-
-    private static string Unqualified(string provider) => provider.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)
-        ? provider[7..].ToLowerInvariant() : provider.ToLowerInvariant();
-
-    private string HermesProviderKey(string provider)
-    {
-        var catalog = _hermes?.Config.Providers;
-        var poolId = catalog?.FirstOrDefault(p => p.Provider.Equals(provider, StringComparison.OrdinalIgnoreCase))?.PoolId;
-        var key = Unqualified(provider);
-        return key.StartsWith("dsh-", StringComparison.Ordinal) || poolId is null ? key : Unqualified(poolId);
-    }
 
     private void ApplyHermesRows()
     {
@@ -32,8 +24,18 @@ public sealed partial class MainWindowViewModel
         var poolKey = HermesInlineDraft.Codex;
         var catalog = new Dictionary<string, HermesRouteProvider>(StringComparer.Ordinal);
         if (draft is not null)
-            foreach (var provider in draft.Config.Providers)
-                catalog.TryAdd(HermesProviderKey(provider.Provider), provider);
+            foreach (var provider in draft.Providers)
+            {
+                var key = HermesInlineDraft.ProviderKey(provider.Provider, draft.Providers);
+                if (catalog.TryGetValue(key, out var existing))
+                    catalog[key] = existing with
+                    {
+                        Models = existing.Models.Concat(provider.Models).Distinct(HermesInlineDraft.ModelComparer).ToArray(),
+                        UsedByModels = existing.UsedByModels.Concat(provider.UsedByModels).Distinct(StringComparer.Ordinal).ToArray(),
+                    };
+                else
+                    catalog.Add(key, provider);
+            }
         var codex = catalog.GetValueOrDefault(poolKey) ?? new(poolKey, "Codex 订阅池", []);
         var apis = new Dictionary<string, AccountRowViewModel>(StringComparer.Ordinal);
         foreach (var row in Accounts.OrderBy(r => r.PoolListIndex))
@@ -75,26 +77,45 @@ public sealed partial class MainWindowViewModel
                 rank > 0 && draft!.CanLeave(id), canDrag, index > 0, canDrag && index + 1 < group!.Count, tip);
         }
 
-        var rows = new List<object>(Accounts.Count + catalog.Count + 1);
-        var existing = _hermesRows.OfType<HermesRouteRowViewModel>().ToDictionary(r => (object?)r.Slot ?? r.Key);
-        var used = new HashSet<string>(StringComparer.Ordinal);
         var routes = draft?.Routes;
-        if (routes is not null)
-            for (var i = 0; i < routes.Count; i++)
+        var routeCount = routes?.Count ?? 0;
+        var rows = new List<object>(Accounts.Count + catalog.Count + routeCount + 3);
+        var existingRows = _hermesRows.OfType<HermesRouteRowViewModel>().ToDictionary(r => (object?)r.Slot ?? r.Key);
+        var occupied = new Dictionary<string, List<(HermesInlineDraft.RouteSlot Slot, string Badge)>>(StringComparer.Ordinal);
+        if (routeCount > 0)
+        {
+            rows.Add(_hermesOrderHeader);
+            var keys = new string[routeCount];
+            for (var i = 0; i < routeCount; i++)
             {
-                var slot = routes[i];
-                var provider = slot.Route.Provider;
-                var key = HermesProviderKey(provider);
-                AddRow(key, catalog.GetValueOrDefault(key) ?? new(provider, provider, []), slot, i);
+                var slot = routes![i];
+                var key = HermesInlineDraft.ProviderKey(slot.Route.Provider, draft!.Providers);
+                keys[i] = key;
+                if (!occupied.TryGetValue(key, out var entries)) occupied.Add(key, entries = []);
+                entries.Add((slot, HermesRouteRowViewModel.BadgeAt(i)));
             }
+            for (var i = 0; i < routeCount; i++)
+            {
+                var slot = routes![i];
+                var id = slot.Route.Provider;
+                AddRow(keys[i], catalog.GetValueOrDefault(keys[i]) ?? new(id, id.Length == 0 ? "自动选择" : id, []), slot, i);
+            }
+        }
+
+        rows.Add(_hermesProvidersHeader);
+        HermesPoolRow.UpdateMemberCount(draft?.MemberCount ?? 0);
+        AddRow(poolKey, codex);
+        if (!HermesPoolRow.IsCollapsed)
+            rows.AddRange(Accounts.Where(r => r.IsCodex).OrderBy(r => !r.InPool).ThenBy(r => r.PoolRank).ThenBy(r => r.PoolListIndex));
         foreach (var (key, api) in apis)
-            if (!used.Contains(key)) AddRow(key, new("custom:" + key, api.Title, api.Row.ModelIds));
+            AddRow(key, new("custom:" + key, api.Title, api.Row.ModelIds));
+
         HermesProvidersGroupRowViewModel? externalGroup = null;
         var externalCount = 0;
         var referencedCount = 0;
         foreach (var (key, provider) in catalog)
         {
-            if (key == poolKey || used.Contains(key)) continue;
+            if (key == poolKey || apis.ContainsKey(key)) continue;
             if (externalGroup is null)
             {
                 externalGroup = _hermesProvidersGroup ??= new(ApplyHermesRows);
@@ -105,24 +126,15 @@ public sealed partial class MainWindowViewModel
             if (externalGroup.IsExpanded) AddRow(key, provider);
         }
         externalGroup?.Update(externalCount, referencedCount);
-        if (!used.Contains(poolKey)) AddRow(poolKey, codex);
 
-        for (var i = 0; i < rows.Count; i++)
-        {
-            if (i < _hermesRows.Count && ReferenceEquals(_hermesRows[i], rows[i])) continue;
-            var old = _hermesRows.IndexOf(rows[i]);
-            if (old < 0) _hermesRows.Insert(i, rows[i]);
-            else _hermesRows.Move(old, i);
-        }
-        while (_hermesRows.Count > rows.Count) _hermesRows.RemoveAt(_hermesRows.Count - 1);
+        SyncTableRows(_hermesRows, rows);
 
         void AddRow(string key, HermesRouteProvider provider, HermesInlineDraft.RouteSlot? slot = null, int index = -1)
         {
-            var row = existing.GetValueOrDefault((object?)slot ?? key) ?? new(this, key, provider, slot);
-            row.Update(provider, apis.GetValueOrDefault(key), index, routes?.Count ?? 0, draft?.HasPrimary == true);
+            var row = existingRows.GetValueOrDefault((object?)slot ?? key);
+            if (row is null || row.Key != key) row = new(this, key, provider, slot);
+            row.Update(provider, apis.GetValueOrDefault(key), index, routeCount, occupied.GetValueOrDefault(key) ?? [], draft?.PoolModel ?? "");
             rows.Add(row);
-            if (used.Add(key) && key == poolKey)
-                rows.AddRange(Accounts.Where(r => r.IsCodex).OrderBy(r => !r.InPool).ThenBy(r => r.PoolRank).ThenBy(r => r.PoolListIndex));
         }
     }
 
@@ -130,7 +142,7 @@ public sealed partial class MainWindowViewModel
 
     internal void SetHermesStrategy(HermesRouteRowViewModel row, string strategy)
     {
-        if (!row.IsPool || !CanEditHermes(row) || strategy == _hermes!.Strategy) return;
+        if (!row.ShowStrategy || !CanEditHermes(row) || strategy == _hermes!.Strategy) return;
         _hermes.Strategy = strategy;
         ApplyPoolRows();
     }
@@ -138,20 +150,27 @@ public sealed partial class MainWindowViewModel
     internal void AddHermesRoute(HermesRouteRowViewModel row)
     {
         if (!CanEditHermes(row) || !row.CanAdd) return;
-        _hermes!.AddRoute(row.Provider, row.Models.FirstOrDefault() ?? "", HermesProviderKey);
+        _hermes!.AddRoute(row.Provider, row.SelectedModel, row.Key);
         ApplyPoolRows();
+    }
+
+    internal void HermesModelChanged(HermesRouteRowViewModel row)
+    {
+        if (row.IsPool) _hermes!.PoolModel = row.SelectedModel;
+        if (row.IsActive) ApplyPoolRows();
     }
 
     internal void SetHermesPrimary(HermesRouteRowViewModel row)
     {
         if (!CanEditHermes(row) || !row.CanSetPrimary) return;
-        _hermes!.MoveRoute(row.Slot!, 0, setPrimary: true);
+        _hermes!.MoveRoute(row.Slot!, 0);
         ApplyPoolRows();
     }
 
     internal void RemoveHermesRoute(HermesRouteRowViewModel row)
     {
         if (!CanEditHermes(row) || !row.CanRemove) return;
+        if (row.IsPool) _hermes!.PoolModel = row.SelectedModel;
         _hermes!.Routes.Remove(row.Slot!);
         ApplyPoolRows();
     }

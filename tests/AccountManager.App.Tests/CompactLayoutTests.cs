@@ -228,9 +228,11 @@ public sealed class CompactLayoutTests : IDisposable
                 const string codex = "openai-codex";
                 var order = new HermesCredentialPool(codex, [new("h2", LongTeamEmail), new("h1", LongEmail)], true, "");
                 var pool = new HermesCodexPool(order, [new("h2", "c2", true), new("h1", "c1", true)], true, null);
-                var routes = new HermesRoutingConfig(new(codex, "gpt-5.5"), [new("openrouter", "example/model", 0)],
+                var routes = new HermesRoutingConfig(new(codex, "gpt-5.5"),
+                    [new("openrouter", "example/model", 0), new("custom:dsh-cockpit-a1", "a", 1)],
                     new Dictionary<string, string> { [codex] = "fill_first" },
-                    [new("openrouter", "OpenRouter", ["example/model", "example/other"]),
+                    [new(codex, "Codex 订阅池", ["gpt-5.5", "gpt-5.4"]),
+                        new("openrouter", "OpenRouter", ["example/model", "example/other"]),
                         new("external", "External Gateway", []) { UsedByModels = ["alias/model"] }]);
                 vm.AcceptPoolRead(new PoolSnapshot(target, Path.Combine(_root, "pool"), null, 2,
                     new HashSet<PoolId> { new("", "c2"), new("", "c1") }, new HashSet<string>(), null, null)
@@ -245,6 +247,51 @@ public sealed class CompactLayoutTests : IDisposable
             var scroller = window.FindControl<ScrollViewer>("RowsScroller")!;
             Assert.True(scroller.Extent.Height > scroller.Viewport.Height);
             Assert.True(scroller.Extent.Width <= scroller.Viewport.Width + 0.5);
+            void ClickPoolToggle(Button button, double x)
+            {
+                var point = button.TranslatePoint(new Point(x, button.Bounds.Height / 2), window)!.Value;
+                window.MouseMove(point);
+                window.MouseDown(point, MouseButton.Left);
+                window.MouseUp(point, MouseButton.Left);
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                Assert.True(scroller.Extent.Width <= scroller.Viewport.Width + 0.5);
+                LayoutProbe.AssertClean(window);
+            }
+
+            List<AccountColumns> GetRows() => scroller.GetVisualDescendants().OfType<AccountColumns>().ToList();
+            static IEnumerable<T> Visible<T>(AccountColumns row) where T : Control =>
+                row.GetVisualDescendants().OfType<T>().Where(c => c.IsEffectivelyVisible);
+
+            if (target == SwitchTarget.Omp)
+            {
+                var rows = GetRows();
+                var header = rows[0];
+                Assert.IsType<SubscriptionPoolRowViewModel>(header.DataContext);
+                var toggle = Assert.Single(Visible<Button>(header));
+                Assert.Equal(new[] { "▾", "Codex 订阅池", "1 个号在池 · openai-codex" }, Visible<TextBlock>(header).Select(t => t.Text));
+                Assert.Empty(Visible<CheckBox>(header));
+                Assert.All(rows.Skip(1), r =>
+                {
+                    var account = Assert.IsType<AccountRowViewModel>(r.DataContext);
+                    var name = Assert.Single(Visible<Grid>(r), g => g.Classes.Contains("accountName"));
+                    Assert.Equal(account.IsCodex ? 26 : 0, name.Margin.Left);
+                });
+                var join = Assert.Single(Visible<Button>(rows[2]), b => b.Classes.Contains("joinRoute"));
+                Assert.Equal("加入", join.Content);
+                Assert.Equal(0.5, join.Opacity);
+                var expanded = rows.Select(r => r.DataContext).ToArray();
+                ClickPoolToggle(toggle, toggle.Bounds.Width - 12); // The far edge of the title row, not the arrow.
+                Assert.Equal("展开订阅账号", ToolTip.GetTip(toggle));
+                Assert.Contains(Visible<TextBlock>(header), t => t.Text == "▸");
+                Assert.Equal(new[] { "a1", "a2", "a3" }, GetRows().Skip(1).Select(r => Assert.IsType<AccountRowViewModel>(r.DataContext).Key));
+                ClickPoolToggle(toggle, toggle.Bounds.Width - 12);
+                Assert.Equal(expanded, GetRows().Select(r => r.DataContext));
+            }
+            else
+            {
+                Assert.DoesNotContain(GetRows(), r => r.DataContext is SubscriptionPoolRowViewModel);
+            }
             var add = window.FindControl<Button>("AddMenuButton")!;
             var export = window.FindControl<Button>("ExportButton")!;
             Assert.True(export.IsEffectivelyVisible);
@@ -277,19 +324,77 @@ public sealed class CompactLayoutTests : IDisposable
             }
             if (target == SwitchTarget.Hermes)
             {
-                var rows = scroller.GetVisualDescendants().OfType<AccountColumns>().ToList();
-                var poolHeader = Assert.IsType<HermesRouteRowViewModel>(rows[0].DataContext);
-                Assert.True(poolHeader.IsPool);
-                Assert.Equal(new[] { "c2", "c1" }, rows.Skip(1).Take(2).Select(r => Assert.IsType<AccountRowViewModel>(r.DataContext).Key));
-                var settings = rows[0].GetVisualDescendants().OfType<ComboBox>().Where(c => c.IsEffectivelyVisible).ToList();
-                Assert.Equal("gpt-5.5", Assert.Single(settings, c => AutomationProperties.GetName(c) == "模型").SelectedItem);
-                Assert.NotNull(Assert.Single(settings, c => AutomationProperties.GetName(c) == "策略").SelectedItem);
-                var backup = Assert.Single(rows, r => r.DataContext is HermesRouteRowViewModel { Title: "OpenRouter" });
-                Assert.Equal("example/model", Assert.Single(backup.GetVisualDescendants().OfType<ComboBox>(), c => c.IsEffectivelyVisible).SelectedItem);
+                const string collapseTip = "收起订阅账号";
+                static Button AddButton(AccountColumns row) => Assert.Single(Visible<Button>(row), b => b.Classes.Contains("joinRoute"));
+                static ComboBox ModelBox(AccountColumns row) => Assert.Single(Visible<ComboBox>(row), c => AutomationProperties.GetName(c) == "模型");
+                static HermesModelChoice ModelChoice(AccountColumns row) => Assert.IsType<HermesModelChoice>(ModelBox(row).SelectedItem);
+
+                var rows = GetRows();
+                Assert.Equal("尝试顺序", Assert.Single(Visible<TextBlock>(rows[0])).Text);
+                Assert.IsType<HermesSectionRowViewModel>(rows[0].DataContext);
+                var primary = rows[1];
+                Assert.True(Assert.IsType<HermesRouteRowViewModel>(primary.DataContext) is { IsPool: true, IsActive: true, IsPrimary: true });
+                Assert.Equal("gpt-5.5", ModelChoice(primary).Model);
+                Assert.DoesNotContain(Visible<Button>(primary), b => Equals(ToolTip.GetTip(b), collapseTip));
+                Assert.DoesNotContain(Visible<ComboBox>(primary), c => AutomationProperties.GetName(c) == "策略");
+                var backup = rows[2];
+                Assert.True(Assert.IsType<HermesRouteRowViewModel>(backup.DataContext) is { IsActive: true, Title: "OpenRouter" });
+                Assert.Equal("example/model", ModelChoice(backup).Model);
+                var activeApi = rows[3];
+                Assert.True(Assert.IsType<HermesRouteRowViewModel>(activeApi.DataContext) is { IsActive: true, IsApi: true });
+                Assert.Empty(Visible<CheckBox>(activeApi));
+                Assert.DoesNotContain(Visible<Button>(activeApi), b => AutomationProperties.GetName(b) == "配置 API");
+
+                Assert.Equal("可选供应商", Assert.Single(Visible<TextBlock>(rows[4])).Text);
+                Assert.IsType<HermesSectionRowViewModel>(rows[4].DataContext);
+                var poolHeader = rows[5];
+                Assert.True(Assert.IsType<HermesRouteRowViewModel>(poolHeader.DataContext) is { IsPool: true, IsActive: false });
+                Assert.Contains(Visible<TextBlock>(poolHeader), t => t.Text == "gpt-5.5");
+                var strategy = Assert.Single(Visible<ComboBox>(poolHeader), c => AutomationProperties.GetName(c) == "策略");
+                Assert.NotNull(strategy.SelectedItem);
+                Assert.Contains("只有按优先顺序时才能调整账号顺序", Assert.IsType<string>(ToolTip.GetTip(strategy)));
+                Assert.DoesNotContain(Visible<ComboBox>(poolHeader), c => AutomationProperties.GetName(c) == "模型");
+                Assert.Equal("已设为主力", AddButton(poolHeader).Content);
+                Assert.False(AddButton(poolHeader).IsEffectivelyEnabled);
+                Assert.Equal(new[] { "c2", "c1", "c3", "c4", "c5" },
+                    rows.Skip(6).Take(5).Select(r => Assert.IsType<AccountRowViewModel>(r.DataContext).Key));
+
+                Assert.Empty(Visible<CheckBox>(poolHeader));
+                var disclosure = Assert.Single(Visible<Button>(poolHeader), b => Equals(ToolTip.GetTip(b), collapseTip));
+                ClickPoolToggle(disclosure, disclosure.Bounds.Width / 2);
+                Assert.Equal("▸", disclosure.Content);
+                Assert.True(strategy.IsEffectivelyEnabled);
+                Assert.Equal("已设为主力", AddButton(poolHeader).Content);
+                Assert.DoesNotContain(GetRows(), r => r.DataContext is AccountRowViewModel { IsCodex: true });
+                Assert.Contains(GetRows(), r => r.DataContext is HermesRouteRowViewModel { IsApi: true, IsActive: false });
+                ClickPoolToggle(disclosure, disclosure.Bounds.Width / 2);
+                Assert.Equal("▾", disclosure.Content);
+                rows = GetRows();
+
+                var localApi = rows[11];
+                Assert.True(Assert.IsType<HermesRouteRowViewModel>(localApi.DataContext) is { IsActive: false, IsApi: true, Api.Key: "a1" });
+                Assert.Single(Visible<CheckBox>(localApi));
+                Assert.Single(Visible<Button>(localApi), b => AutomationProperties.GetName(b) == "配置 API");
+                var picker = ModelBox(localApi);
+                Assert.Equal("b", ModelChoice(localApi).Model);
+                var occupied = Assert.Single(picker.Items.OfType<HermesModelChoice>(), c => c.Model == "a");
+                Assert.False(occupied.IsSelectable);
+                Assert.Equal("a · 备用 2", occupied.Label);
+                picker.BringIntoView();
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                picker.IsDropDownOpen = true;
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(Assert.IsType<ComboBoxItem>(picker.ContainerFromIndex(picker.Items.IndexOf(occupied))).IsEffectivelyEnabled);
+                picker.IsDropDownOpen = false;
+                Dispatcher.UIThread.RunJobs();
+                var localAdd = AddButton(localApi);
+                Assert.Equal("加为备用", localAdd.Content);
+                Assert.True(localAdd.IsEffectivelyEnabled);
                 Assert.DoesNotContain(rows, r => r.DataContext is HermesRouteRowViewModel { Title: "External Gateway" });
                 var group = Assert.Single(rows, r => r.DataContext is HermesProvidersGroupRowViewModel);
-                var toggle = Assert.Single(group.GetVisualDescendants().OfType<Button>());
-                Assert.Equal("其他 Hermes 供应商（1）", AutomationProperties.GetName(toggle));
+                var toggle = Assert.Single(Visible<Button>(group));
+                Assert.Equal("其他 Hermes 供应商（2）", AutomationProperties.GetName(toggle));
                 Assert.Equal("其中 1 个在 Hermes 切换模型时使用", ToolTip.GetTip(toggle));
                 LayoutProbe.AssertClean(window);
 
@@ -298,26 +403,54 @@ public sealed class CompactLayoutTests : IDisposable
                 window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
                 Dispatcher.UIThread.RunJobs();
                 window.UpdateLayout();
-                rows = scroller.GetVisualDescendants().OfType<AccountColumns>().ToList();
-                var external = Assert.Single(rows, r => r.DataContext is HermesRouteRowViewModel { Title: "External Gateway" });
-                var inUse = Assert.Single(external.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == "在用");
+                rows = GetRows();
+                var expanded = rows.Skip(rows.IndexOf(group) + 1).ToList();
+                Assert.Equal(2, expanded.Count);
+                var availableBackup = Assert.Single(expanded, r => r.DataContext is HermesRouteRowViewModel { Title: "OpenRouter", IsActive: false });
+                Assert.Equal("example/other", ModelChoice(availableBackup).Model);
+                Assert.True(AddButton(availableBackup).IsEffectivelyEnabled);
+                var external = Assert.Single(expanded, r => r.DataContext is HermesRouteRowViewModel { Title: "External Gateway", IsActive: false });
+                var inUse = Assert.Single(Visible<TextBlock>(external), t => t.Text == "在用");
                 Assert.Equal("Hermes 切换到这些模型时使用：alias/model", ToolTip.GetTip(inUse.GetVisualParent<Border>()!));
-                Assert.Contains(rows.SelectMany(r => r.GetVisualDescendants()).OfType<Button>(),
-                    b => b.IsEffectivelyVisible && Equals(b.Content, "加为备用"));
-                Assert.DoesNotContain(rows.SelectMany(r => r.GetVisualDescendants()).OfType<Button>(),
-                    b => b.IsEffectivelyVisible && Equals(ToolTip.GetTip(b), "修改保留和回切规则"));
-                var badge = Assert.Single(rows[0].GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == "主力");
+                Assert.False(AddButton(external).IsEffectivelyEnabled);
+                var input = Assert.Single(Visible<TextBox>(external), t => AutomationProperties.GetName(t) == "模型");
+                input.Text = "fixture/model";
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(AddButton(external).IsEffectivelyEnabled);
+
+                localAdd.Command!.Execute(localAdd.CommandParameter);
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                localApi = Assert.Single(GetRows(),
+                    r => r.DataContext is HermesRouteRowViewModel { IsActive: false, Api.Key: "a1" });
+                Assert.Equal("已全部加入", AddButton(localApi).Content);
+                Assert.False(AddButton(localApi).IsEffectivelyEnabled);
+                Assert.DoesNotContain(Visible<ComboBox>(localApi), c => AutomationProperties.GetName(c) == "模型");
+                Assert.Single(Visible<TextBlock>(localApi), t => t.Text?.StartsWith("a · 备用 2、b · 备用", StringComparison.Ordinal) == true);
+
+                var badge = Assert.Single(Visible<TextBlock>(primary), t => t.Text == "主力");
                 Assert.Equal(Colors.White, Assert.IsAssignableFrom<ISolidColorBrush>(badge.Foreground).Color);
             }
             LayoutProbe.AssertClean(window);
-            if (target == SwitchTarget.Hermes && Environment.GetEnvironmentVariable("ACCOUNT_MANAGER_UI_PREVIEW_DIR") is { Length: > 0 })
+            if ((target is SwitchTarget.Omp or SwitchTarget.Hermes)
+                && Environment.GetEnvironmentVariable("ACCOUNT_MANAGER_UI_PREVIEW_DIR") is { Length: > 0 })
             {
                 vm.SelectAllVisibleChecked = false;
                 vm.LogExpanded = false;
-                window.Height = 560;
+                if (target == SwitchTarget.Hermes) window.Height = 850;
+                scroller.Offset = default;
                 Dispatcher.UIThread.RunJobs();
                 window.UpdateLayout();
+                if (target == SwitchTarget.Omp)
+                {
+                    DialogTests.CapturePreview(window, dark ? "omp-pool-dark.png" : "omp-pool-light.png");
+                    return;
+                }
                 DialogTests.CapturePreview(window, dark ? "hermes-inline-dark.png" : "hermes-inline-light.png");
+                window.Height = 480;
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                DialogTests.CapturePreview(window, dark ? "hermes-480-dark.png" : "hermes-480-light.png");
             }
         }
         finally { window.Close(); }

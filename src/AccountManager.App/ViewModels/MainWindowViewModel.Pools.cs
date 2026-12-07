@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using AccountManager.App.Services;
 using AccountManager.Core.Accounts;
@@ -166,6 +168,18 @@ public sealed partial class MainWindowViewModel
 {
     private PoolDraft? _pool;
     private int _poolGeneration;
+    private readonly ObservableCollection<object> _ompRows = [];
+    private readonly SubscriptionPoolRowViewModel _ompPoolRow;
+    public IEnumerable TableRows => SelectedSwitchTarget switch
+    {
+        SwitchTarget.Hermes => _hermesRows,
+        SwitchTarget.Omp => _ompRows,
+        _ => Accounts,
+    };
+
+    private bool IsTableAccountVisible(AccountRowViewModel row) => row.IsVisible
+        && (!row.IsCodex || !(SwitchTargetOmp && _ompPoolRow.IsCollapsed || SwitchTargetHermes && HermesPoolRow.IsCollapsed));
+
     public string PoolReadError { get; private set; } = "";
     public bool PoolAvailable => (SwitchTargetHermes ? _hermes is not null : _pool?.Snapshot.Target == SelectedSwitchTarget) && PoolReadError.Length == 0;
     public int PoolMemberCount => _hermes?.MemberCount ?? _pool?.MemberCount ?? 0;
@@ -207,14 +221,34 @@ public sealed partial class MainWindowViewModel
         {
             var snapshot = await _services.ReadPoolAsync(target);
             if (generation != _poolGeneration || target != SelectedSwitchTarget) return;
-            if (HasPendingPoolChanges)
+            if (target == SwitchTarget.Hermes)
             {
-                if (_hermes is { } hermes && AppServices.SamePoolPath(hermes.Snapshot.Path, snapshot.Path))
+                var draft = _hermes ?? _suspendedHermes;
+                _suspendedHermes = null;
+                if (draft is not null)
                 {
-                    hermes.Snapshot = hermes.Snapshot with { Providers = snapshot.Providers };
-                    ApplyPoolRows();
+                    if (AppServices.SamePoolPath(draft.Snapshot.Path, snapshot.Path))
+                    {
+                        if (draft.PendingCount != 0)
+                        {
+                            draft.Refresh(snapshot);
+                            _hermes = draft;
+                            PoolReadError = "";
+                            ApplyPoolRows();
+                            return;
+                        }
+                        _hermes = draft;
+                    }
+                    else if (draft.PendingCount != 0)
+                    {
+                        StatusText = "Hermes 档案已改变，已丢弃原档案未写入的草稿。";
+                        _services.Log.Info(StatusText);
+                    }
                 }
-                else if (_pool is { } omp && AppServices.SamePoolPath(omp.Snapshot.Path, snapshot.Path))
+            }
+            else if (HasPendingPoolChanges)
+            {
+                if (_pool is { } omp && AppServices.SamePoolPath(omp.Snapshot.Path, snapshot.Path))
                 {
                     omp.UpdateProviders(snapshot.Providers);
                     ApplyPoolRows();
@@ -237,7 +271,15 @@ public sealed partial class MainWindowViewModel
 
     internal void AcceptPoolRead(PoolSnapshot snapshot)
     {
+        var previous = _hermes;
         _hermes = snapshot.Target == SwitchTarget.Hermes ? new(snapshot) : null;
+        if (_hermes is { } hermes)
+        {
+            var poolRoute = hermes.Routes.FirstOrDefault(s =>
+                HermesInlineDraft.ProviderKey(s.Route.Provider, hermes.Providers) == HermesInlineDraft.Codex);
+            hermes.PoolModel = poolRoute?.Route.Model
+                ?? (previous is not null && AppServices.SamePoolPath(previous.Snapshot.Path, snapshot.Path) ? previous.PoolModel : "");
+        }
         _pool = snapshot.Target == SwitchTarget.Omp ? CreatePoolDraft(snapshot) : null;
         PoolReadError = "";
         SetOmpExtras(snapshot.Extras);
@@ -272,6 +314,7 @@ public sealed partial class MainWindowViewModel
 
     internal void ApplyPoolRows()
     {
+        if (!SwitchTargetOmp && _ompRows.Count > 0) _ompRows.Clear();
         if (SwitchTargetHermes)
         {
             for (var i = 0; i < Accounts.Count; i++)
@@ -307,7 +350,34 @@ public sealed partial class MainWindowViewModel
                 if (!ReferenceEquals(Accounts[i], sorted[i])) Accounts.Move(Accounts.IndexOf(sorted[i]), i);
             break;
         }
+        if (SwitchTargetOmp) ApplyOmpRows();
         UpdatePoolState();
+    }
+
+    private void ApplyOmpRows()
+    {
+        _ompPoolRow.UpdateMemberCount(_pool?.MemberCount ?? 0);
+        var rows = new List<object>(Accounts.Count + 1) { _ompPoolRow };
+        foreach (var row in Accounts)
+            if (!_ompPoolRow.IsCollapsed || row.IsApi) rows.Add(row);
+        SyncTableRows(_ompRows, rows);
+    }
+
+    private static void SyncTableRows(ObservableCollection<object> current, IReadOnlyList<object> rows)
+    {
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (i == current.Count)
+            {
+                current.Add(rows[i]);
+                continue;
+            }
+            if (ReferenceEquals(current[i], rows[i])) continue;
+            var old = current.IndexOf(rows[i]);
+            if (old < 0) current.Insert(i, rows[i]);
+            else current.Move(old, i);
+        }
+        while (current.Count > rows.Count) current.RemoveAt(current.Count - 1);
     }
 
     internal void UpdatePoolState()

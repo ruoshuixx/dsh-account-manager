@@ -23,7 +23,7 @@
   - **Pi**：把账号写进 pi 的 `auth.json`（`PI_CODING_AGENT_DIR` 指定的目录，默认 `~/.pi/agent`，Windows 为 `%USERPROFILE%\.pi\agent`）里的 `openai-codex`，也就是 pi `/login` 里“OpenAI (ChatGPT Plus/Pro)”那种登录，和 Codex CLI 用同一种令牌。文件里其它内容（别的供应商、API Key）原样保留；写前加 pi 自己的文件锁（`auth.json.lock`）、先做加密备份，写后回读核对。正在运行的 pi 会自动读取新登录，无需重启。没装 pi（没有它的目录）时切号失败并提示，不会替你创建目录。
   - **API 同步给 pi**：仅勾选导入的 API 写进 pi 的 `models.json`（自定义供应商：地址、协议 `openai-responses` / `openai-completions`、模型列表），Key 以 `api_key` 存进 pi 的 `auth.json`，不明文写进 `models.json`。推理档位按模型实际支持的写成 pi 的 `thinkingLevelMap`；上下文和最大输出沿用这里记录的值，官方 OpenAI GPT-6 和 DeepSeek 缺省时按官方上限补上。只增删本工具写过的供应商和 Key，你在 pi 里自己加的不动；未勾选的供应商保持不变。写前备份，`auth.json` 照样加 pi 的锁。没装 pi 时跳过。在 pi 里用 `/model` 选用（看名字里的“API · 供应商名”）。Fast 暂不同步给 pi。
   - **Hermes**：可从已有账号或同一个 Cockpit JSON 批量导入多个 Codex 登录。直接追加到指定 Hermes `auth.json` 的账号池，不改原 JSON、本地账号库、已有 Hermes 账号或轮换顺序，也无需重新登录。访问令牌过期时，会提示交给 Hermes 尝试续期。设置可指定 Hermes 主目录或档案目录；先在预览核对路径。如该档案继承主目录的登录，请选择主目录导入，避免遮蔽原有账号。使用原生 ChatGPT/Codex 订阅模式；同一份登录不要同时交给 Hermes 和其他客户端续期。
-  - **Hermes 主表设置**：主表按主力、备用顺序显示供应商，可直接选择模型、拖动调序、设为主力或移出备用。Codex 订阅池可加入和移出符合条件的账号，选号策略为「按优先顺序」时可调整池内顺序。改完点「写入 Hermes」一起保存；API 行的「只写入 Hermes，不设备用」不会启用备用。使用付费备用可能产生费用。
+  - **Hermes 主表设置**：「尝试顺序」从主力到备用，可直接选模型、拖动调序、设为主力或移出备用。「可选供应商」始终保留；同一 API 或外部供应商可分别加入多个不同模型。Codex 订阅池只占一项，账号和策略在下方独立管理；仅「按优先顺序」时可调整池内顺序。切到其他目标再切回同一档案，未写入的改动仍在。点「写入 Hermes」一起保存；API 行的「只写入 Hermes，不设备用」不会启用备用。使用付费备用可能产生费用。
   - **API 统一标记**：供应商和模型显示名含「API」，便于区分订阅和 API，不改供应商编号、Key、地址或模型 ID。
   - **共用账号的风险**：同一个 refresh token 被多个客户端同时用，一个客户端刷新后，其他客户端可能收到 `refresh_token_reused`。手动切换到另一个受支持的客户端正在使用的账号时会提示。
   - 切号前会吸收受支持客户端中较新的令牌。账号列表的「当前」标记随目标变化；OMP 由自己调度，不显示单一当前账号。

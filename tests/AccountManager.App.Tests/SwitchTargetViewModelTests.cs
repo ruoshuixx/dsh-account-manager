@@ -274,7 +274,7 @@ public sealed partial class SwitchTargetViewModelTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task LeavingAHermesDraftRequiresDiscardAndNeverWritesIt()
+    public async Task LeavingAHermesDraftRetainsItButExplicitDiscardStillAsksFirst()
     {
         var (services, vm, dialogs) = NewVm(confirm: false);
         var auth = InitializeHermes(services);
@@ -283,11 +283,17 @@ public sealed partial class SwitchTargetViewModelTests : IDisposable
         await vm.ReloadAccountsCommand.ExecuteAsync(null);
         Assert.Single(vm.Accounts).JoinPoolCommand.Execute(null);
         vm.SwitchTargetPi = true;
-        Assert.True(vm.SwitchTargetHermes);
-        Assert.Equal(1, vm.PendingPoolCount);
-        dialogs.Confirm = true;
-        vm.SwitchTargetPi = true;
         Assert.True(vm.SwitchTargetPi);
+        Assert.Empty(dialogs.Confirms);
+        Assert.False(vm.HasPendingPoolChanges);
+        vm.SwitchTargetHermes = true;
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.Equal(1, vm.PendingPoolCount);
+        Assert.False(await vm.ConfirmDiscardPoolAsync());
+        Assert.Equal(1, vm.PendingPoolCount);
+        Assert.Contains("Hermes", Assert.Single(dialogs.Confirms));
+        dialogs.Confirm = true;
+        Assert.True(await vm.ConfirmDiscardPoolAsync());
         Assert.False(vm.HasPendingPoolChanges);
         Assert.False(File.Exists(auth));
     }

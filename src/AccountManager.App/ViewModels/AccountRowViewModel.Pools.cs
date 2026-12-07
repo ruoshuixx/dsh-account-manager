@@ -13,6 +13,7 @@ public sealed partial class AccountRowViewModel
     private bool InPoolView => _poolView.Target is SwitchTarget.Omp or SwitchTarget.Hermes;
     internal int PoolListIndex { get; set; } = -1;
     public bool IsHermesPoolRow => _poolView.Target == SwitchTarget.Hermes && IsCodex;
+    public bool IsSubscriptionPoolAccount => InPoolView && IsCodex;
     public string PoolLeaveLabel => IsHermesPoolRow ? "移出 Hermes 池" : "移出 OMP 池";
     public string PoolLeaveHint => InPoolView ? $"只是不交给 {_poolView.Target.Display()} 用，账号还在" : "";
     public string? PoolJoinTip => !IsHermesPoolRow ? null : CanJoinPool ? "加入 Hermes 订阅池，排在最后" : "此档案继承主目录的订阅池，不能在此加入。";
@@ -44,6 +45,7 @@ public sealed partial class AccountRowViewModel
         if (_poolView == presentation) return;
         _poolView = presentation;
         OnPropertyChanged(nameof(IsHermesPoolRow));
+        OnPropertyChanged(nameof(IsSubscriptionPoolAccount));
         OnPropertyChanged(nameof(PoolLeaveLabel));
         OnPropertyChanged(nameof(PoolLeaveHint));
         OnPropertyChanged(nameof(InPool));

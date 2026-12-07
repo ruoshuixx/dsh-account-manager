@@ -138,12 +138,33 @@ public sealed class PoolViewModelTests
             var api = Assert.Single(vm.Accounts, row => row.IsApi);
             Assert.True(api.ShowWriteApi && api.CanWriteApi);
             Assert.False(api.IsApiWritten);
-            vm.AcceptPoolRead(Snapshot(B, C));
+            vm.AcceptPoolRead(Snapshot(B, C, new PoolId("not-in-vault@example.test", "Other")));
+            var header = Assert.IsType<SubscriptionPoolRowViewModel>(vm.TableRows.Cast<object>().First());
+            Assert.Equal("3 个号在池 · openai-codex", header.Detail);
+            Assert.Equal(new[] { B.OrgId, C.OrgId, D.OrgId, "" }, TableAccounts().Select(r => r.Row.AccountId));
+            IEnumerable<AccountRowViewModel> TableAccounts() => vm.TableRows.OfType<AccountRowViewModel>();
             var b = vm.Accounts[0];
             var c = vm.Accounts[1];
             vm.MovePoolBefore(c, b);
             Assert.Empty(c.TrySetPoolRule("12", "44"));
-            vm.Accounts.Single(r => r.Row.AccountId == D.OrgId).JoinPoolCommand.Execute(null);
+            var d = vm.Accounts.Single(r => r.Row.AccountId == D.OrgId);
+            d.JoinPoolCommand.Execute(null);
+            Assert.Equal("4 个号在池 · openai-codex", header.Detail);
+            d.LeavePoolCommand.Execute(null);
+            Assert.Equal("3 个号在池 · openai-codex", header.Detail);
+            d.JoinPoolCommand.Execute(null);
+            header.ToggleCommand.Execute(null);
+            Assert.Same(api, Assert.Single(TableAccounts()));
+            Assert.False(vm.SelectAllVisibleChecked);
+            vm.SelectAllVisibleChecked = true;
+            Assert.True(vm.SelectAllVisibleChecked); // Both members and non-members are excluded while hidden.
+            Assert.True(api.IsQuotaSelected);
+            Assert.All(vm.Accounts.Where(r => r.IsCodex), r => Assert.False(r.IsQuotaSelected));
+            await vm.QuerySelectedCommand.ExecuteAsync(null);
+            Assert.Equal("勾选项中没有可查询额度的订阅账号。", vm.StatusText);
+            header.ToggleCommand.Execute(null);
+            Assert.False(vm.SelectAllVisibleChecked);
+            Assert.Equal(new[] { c, b, d, api }, TableAccounts());
             Assert.Equal(3, vm.PendingPoolCount);
             vm.Accounts.Clear();
             vm.Accounts.Add(Row(B));
@@ -162,6 +183,61 @@ public sealed class PoolViewModelTests
             Assert.Equal(B.OrgId, vm.Accounts[0].Row.AccountId);
             Assert.False(vm.CanWritePool);
             Assert.True(vm.Accounts[2].CanJoinPool);
+            Assert.Equal("3 个号在池 · openai-codex", header.Detail);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [AvaloniaFact]
+    public void LegacySettingsOpenBothPoolsAndNewViewModelsRestoreEachStateIndependently()
+    {
+        var root = Directory.CreateTempSubdirectory("pool-disclosure-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, "{}");
+            var store = new SettingsStore(path);
+            MainWindowViewModel Open()
+            {
+                var services = new AppServices(store.Load(), root,
+                    new AppLog(new SecretRegistry(false), Path.Combine(root, "log")), Path.Combine(root, "backups"));
+                var vm = new MainWindowViewModel(services, new DialogService(() => null), false, store);
+                vm.Accounts.Add(new(new AccountRow { Kind = AccountKind.Codex, Key = "subscription" }, vm));
+                vm.ApplyPoolRows();
+                return vm;
+            }
+            static SubscriptionPoolRowViewModel Omp(MainWindowViewModel vm) =>
+                Assert.Single(vm.TableRows.OfType<SubscriptionPoolRowViewModel>());
+            static SubscriptionPoolRowViewModel Hermes(MainWindowViewModel vm) =>
+                Assert.Single(vm.TableRows.OfType<HermesRouteRowViewModel>(), r => r.IsPool && !r.IsActive).PoolDisclosure;
+            static IEnumerable<AccountRowViewModel> Subscriptions(MainWindowViewModel vm) =>
+                vm.TableRows.OfType<AccountRowViewModel>().Where(r => r.IsCodex);
+
+            var first = Open();
+            first.SwitchTargetOmp = true;
+            Assert.Single(Subscriptions(first));
+            Omp(first).ToggleCommand.Execute(null);
+            Assert.Empty(Subscriptions(first));
+            first.SelectAllVisibleChecked = true;
+            Assert.False(first.SelectAllVisibleChecked); // The header alone cannot be selected.
+            first.SwitchTargetHermes = true;
+            Assert.Single(Subscriptions(first)); // OMP's disclosure did not change Hermes.
+            Hermes(first).ToggleCommand.Execute(null);
+            Assert.Empty(Subscriptions(first));
+
+            var reopened = Open();
+            Assert.Empty(Subscriptions(reopened));
+            Hermes(reopened).ToggleCommand.Execute(null);
+            Assert.Single(Subscriptions(reopened));
+            reopened.SwitchTargetOmp = true;
+            Assert.Empty(Subscriptions(reopened));
+            Omp(reopened).ToggleCommand.Execute(null);
+            Assert.Single(Subscriptions(reopened));
+
+            var expanded = Open();
+            Assert.Single(Subscriptions(expanded));
+            expanded.SwitchTargetHermes = true;
+            Assert.Single(Subscriptions(expanded));
         }
         finally { Directory.Delete(root, true); }
     }
@@ -216,12 +292,18 @@ public sealed class PoolViewModelTests
             var row = Assert.Single(vm.Accounts);
             Assert.True(row.ShowWriteApi && row.CanWriteApi);
             Assert.False(row.IsApiWritten);
+            Assert.Single(vm.TableRows.OfType<SubscriptionPoolRowViewModel>()).ToggleCommand.Execute(null);
+            Assert.Same(row, Assert.Single(vm.TableRows.OfType<AccountRowViewModel>()));
             await row.WriteApiCommand.ExecuteAsync(null);
             Assert.True(Assert.Single(vm.Accounts).IsApiWritten);
             Assert.Equal("dsh-managed-" + id, Assert.Single(new SettingsStore(Path.Combine(root, "settings.json")).Load().SharedOmpApis));
             Assert.Equal(1, vm.PendingPoolCount);
             Assert.Equal("22", vm.DefaultReserveText);
             Assert.Equal("10", File.ReadAllText(Path.Combine(root, "retry.usageReservePct")));
+            await vm.WritePoolCommand.ExecuteAsync(null);
+            Assert.Equal("22", File.ReadAllText(Path.Combine(root, "retry.usageReservePct")));
+            Assert.False(vm.HasPendingPoolChanges);
+            Assert.Equal("▸", Assert.Single(vm.TableRows.OfType<SubscriptionPoolRowViewModel>()).Indicator);
         }
         finally { Directory.Delete(root, true); }
     }

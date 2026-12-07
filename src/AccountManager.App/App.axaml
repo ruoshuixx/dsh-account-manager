@@ -110,7 +110,7 @@
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <!-- Keep Fluent's native thumb/track for keyboard, touch and wheel scrolling. -->
-      <x:Double x:Key="ScrollBarSize">8</x:Double>
+      <x:Double x:Key="ScrollBarSize">10</x:Double>
       <SolidColorBrush x:Key="ScrollBarBackground" Color="Transparent" />
       <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
       <SolidColorBrush x:Key="ScrollBarTrackStroke" Color="Transparent" />
@@ -131,6 +131,8 @@
   </Application.Resources>
 
   <Application.Styles>
+    <!-- An auto-hidden bar collapses to a hairline that is hard to grab; keep it at full width. -->
+    <Style Selector="ScrollViewer"><Setter Property="AllowAutoHide" Value="False" /></Style>
     <FluentTheme />
 
     <Style Selector="Window">

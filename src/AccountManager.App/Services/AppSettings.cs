@@ -64,6 +64,10 @@ public sealed class AppSettings
 
     public bool LogExpanded { get; set; }
 
+    public bool OmpPoolCollapsed { get; set; }
+
+    public bool HermesPoolCollapsed { get; set; }
+
     /// <summary>WebDAV server URL for the manual account sync (empty = not configured).</summary>
     public string? WebDavUrl { get; set; }
 

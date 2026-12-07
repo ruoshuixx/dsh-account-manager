@@ -4,6 +4,7 @@ using AccountManager.App.ViewModels;
 using AccountManager.Core.Accounts;
 using AccountManager.Core.Actions;
 using AccountManager.Core.Hermes;
+using AccountManager.Core.Pi;
 using AccountManager.Tests;
 using Avalonia.Headless.XUnit;
 using Xunit;
@@ -72,23 +73,33 @@ public sealed partial class SwitchTargetViewModelTests
         var originalConfig = File.ReadAllText(config);
         var vm = new MainWindowViewModel(service, new ScriptedDialogs(), false, new SettingsStore(_settingsPath));
         await vm.ReloadAccountsCommand.ExecuteAsync(null);
-        HermesRouteRowViewModel Route(string title) => vm.TableRows.OfType<HermesRouteRowViewModel>().Single(r => r.Title == title);
+        HermesRouteRowViewModel Route(string title, bool active = true) =>
+            vm.TableRows.OfType<HermesRouteRowViewModel>().Single(r => r.Title == title && r.IsActive == active);
         string[] Titles() => vm.TableRows.Cast<object>().Select(r => r switch
         {
             HermesRouteRowViewModel route => route.Title,
+            HermesSectionRowViewModel section => section.Title,
             HermesProvidersGroupRowViewModel group => group.Title,
             _ => ((AccountRowViewModel)r).Title,
         }).ToArray();
-        Assert.Equal(new[] { "Codex 订阅池", "b@example.test", "a@example.test", "c@example.test", "现有 API", "OpenRouter", "未用 API", "其他 Hermes 供应商（1）" }, Titles());
+        Assert.Equal(new[] { "尝试顺序", "Codex 订阅池", "现有 API", "OpenRouter", "可选供应商", "Codex 订阅池",
+            "b@example.test", "a@example.test", "c@example.test", "现有 API", "未用 API", "其他 Hermes 供应商（2）" }, Titles());
         Assert.Same(Row(vm, active.CredentialID), Route("现有 API").Api);
         Assert.Null(Route("OpenRouter").Api);
-        Assert.Same(Row(vm, unused.CredentialID), Route("未用 API").Api);
-        Assert.True(Route("未用 API").CanAdd);
-        Assert.Equal("API", Route("未用 API").Tag);
+        Assert.Same(Row(vm, unused.CredentialID), Route("未用 API", false).Api);
+        Assert.True(Route("未用 API", false).CanAdd);
+        Assert.Equal("API", Route("未用 API", false).Tag);
         Assert.True(Route("现有 API").Api!.IsApiWritten);
-        var pool = Route("Codex 订阅池");
-        Assert.Equal("unlisted-model", pool.SelectedModel);
-        Assert.Contains("unlisted-model", pool.Models);
+        Assert.True(Route("现有 API").ShowMenu);
+        Assert.True(Route("现有 API", false).ShowMenu);
+        var routePool = Route("Codex 订阅池");
+        var pool = Route("Codex 订阅池", false);
+        Assert.Equal("unlisted-model", routePool.SelectedModel);
+        Assert.Contains(routePool.Models, choice => choice.Model == "unlisted-model");
+        Assert.True(pool.ShowStrategy);
+        Assert.False(pool.ShowModel);
+        Assert.Contains("unlisted-model", pool.PoolModelText);
+        Assert.Equal("已设为主力", pool.AddLabel);
         var first = Row(vm, b);
         var second = Row(vm, a);
         var outside = Row(vm, c);
@@ -113,27 +124,32 @@ public sealed partial class SwitchTargetViewModelTests
         first.LeavePoolCommand.Execute(null);
         first.JoinPoolCommand.Execute(null);
         Assert.Equal(1, first.PoolRank);
-        pool.SelectedModel = "gpt-6.2-sol";
+        routePool.SelectedModel = "gpt-6.2-sol";
         Assert.Equal(1, vm.PendingPoolCount);
-        pool.SelectedModel = "unlisted-model";
+        routePool.SelectedModel = "unlisted-model";
 
         var api = Route("现有 API");
         var external = Route("OpenRouter");
         external.MoveUpCommand.Execute(null);
         Assert.Equal("备用 1", external.Badge);
         external.MoveDownCommand.Execute(null);
-        vm.MoveHermesRouteBefore(api, pool);
-        Assert.Equal(new[] { "现有 API", "Codex 订阅池", "b@example.test", "a@example.test", "c@example.test", "OpenRouter", "未用 API", "其他 Hermes 供应商（1）" }, Titles());
+        vm.MoveHermesRouteBefore(api, routePool);
+        Assert.Equal(new[] { "尝试顺序", "现有 API", "Codex 订阅池", "OpenRouter", "可选供应商", "Codex 订阅池",
+            "b@example.test", "a@example.test", "c@example.test", "现有 API", "未用 API", "其他 Hermes 供应商（2）" }, Titles());
+        Assert.Equal("已设备用 1", pool.AddLabel);
         Assert.False(api.CanRemove);
         api.RemoveCommand.Execute(null);
-        pool.SetPrimaryCommand.Execute(null);
+        routePool.SetPrimaryCommand.Execute(null);
         external.RemoveCommand.Execute(null);
-        Assert.Equal("其他 Hermes 供应商（2）", Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>()).Title);
-        Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>()).ToggleCommand.Execute(null);
-        Route("OpenRouter").AddCommand.Execute(null);
-        Assert.Equal("其他 Hermes 供应商（1）", Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>()).Title);
+        var group = Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>());
+        Assert.Equal("其他 Hermes 供应商（2）", group.Title);
+        group.ToggleCommand.Execute(null);
+        var selectable = Route("OpenRouter", false);
+        selectable.SelectedChoice = selectable.Models.Single(choice => choice.Model == "first");
+        selectable.AddCommand.Execute(null);
+        Assert.Equal("其他 Hermes 供应商（2）", group.Title);
         Assert.Equal(0, vm.PendingPoolCount);
-        Route("未用 API").AddCommand.Execute(null);
+        Route("未用 API", false).AddCommand.Execute(null);
         Assert.Equal("备用 3", Route("未用 API").Badge);
         Route("未用 API").RemoveCommand.Execute(null);
         Assert.Equal(0, vm.PendingPoolCount);
@@ -157,7 +173,7 @@ public sealed partial class SwitchTargetViewModelTests
                 other-model: {provider: second-pool}
             providers:
               openrouter: {name: OpenRouter}
-              OpenAI-Pool: {name: Pool}
+              OpenAI-Pool: {name: Pool, models: [pool-model]}
               second-pool: {name: Second}
               idle: {name: Idle}
             """);
@@ -166,13 +182,13 @@ public sealed partial class SwitchTargetViewModelTests
         HermesProvidersGroupRowViewModel Group() => Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>());
         string[] Routes() => vm.TableRows.OfType<HermesRouteRowViewModel>().Select(r => r.Title).ToArray();
         Assert.Equal(["OpenRouter", "Codex 订阅池"], Routes());
-        Assert.Equal("其他 Hermes 供应商（3）", Group().Title);
-        Assert.Equal("其中 2 个在 Hermes 切换模型时使用", Group().Tip);
+        Assert.Equal("其他 Hermes 供应商（4）", Group().Title);
+        Assert.Equal("其中 3 个在 Hermes 切换模型时使用", Group().Tip);
         Assert.Equal("▸", Group().Indicator);
 
         Group().ToggleCommand.Execute(null);
         Assert.Equal("▾", Group().Indicator);
-        Assert.Equal(["OpenRouter", "Pool", "Second", "Idle", "Codex 订阅池"], Routes());
+        Assert.Equal(["OpenRouter", "Codex 订阅池", "OpenRouter", "Pool", "Second", "Idle"], Routes());
         var pool = Assert.Single(vm.TableRows.OfType<HermesRouteRowViewModel>(), r => r.Title == "Pool");
         Assert.Equal("在用", pool.Tag);
         Assert.Equal("Hermes 切换到这些模型时使用：gpt-6.1-sol、gpt-6-luna", pool.TagTip);
@@ -208,18 +224,277 @@ public sealed partial class SwitchTargetViewModelTests
         var group = Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>());
         group.ToggleCommand.Execute(null);
         var routes = vm.TableRows.OfType<HermesRouteRowViewModel>();
-        routes.Single(r => r.Title == "OpenRouter").AddCommand.Execute(null);
-        Assert.Empty(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>());
-        var first = routes.First();
+        Assert.Equal("可选供应商", Assert.Single(vm.TableRows.OfType<HermesSectionRowViewModel>()).Title);
+        var selectable = routes.Single(r => r.Title == "OpenRouter");
+        Assert.True(selectable.NeedsModelInput);
+        Assert.False(selectable.CanAdd);
+        Assert.False(selectable.AddCommand.CanExecute(null));
+        selectable.AddCommand.Execute(null);
+        Assert.DoesNotContain(routes, r => r.IsActive);
+        selectable.SelectedModel = "example/model";
+        Assert.True(selectable.AddCommand.CanExecute(null));
+        selectable.AddCommand.Execute(null);
+        Assert.Same(group, Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>()));
+        var first = Assert.Single(routes, r => r.IsActive);
         Assert.True(first.IsPrimary);
-        Assert.True(first.NeedsModelInput);
+        Assert.Equal("example/model", first.SelectedModel);
         Assert.False(first.CanRemove);
-        Assert.False(vm.CanWritePool);
-        first.SelectedModel = "example/model";
         Assert.True(vm.CanWritePool);
         await vm.WritePoolCommand.ExecuteAsync(null);
         Assert.Empty(dialogs.Warnings);
         Assert.Equal(new HermesRoute("openrouter", "example/model"), new HermesRoutingStore(service.Backups, home).Read().Primary);
+    }
+
+    [AvaloniaFact]
+    public async Task HermesApiCanAddConsecutiveModelsAndImmediatelyDisablesExhaustedChoices()
+    {
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
+        var auth = InitializeHermes(service);
+        var config = Path.Combine(Path.GetDirectoryName(auth)!, "config.yaml");
+        var original = "model: {provider: openai-codex, default: gpt-6.2-sol}";
+        File.WriteAllText(config, original);
+        var api = await service.CreateApiProviderAsync(AccountActions.NewApiProviderId(), "双模型 API", "https://api.example.test/v1",
+            ["model-a", "model-b"], "fake-api-key", false, false);
+        var vm = new MainWindowViewModel(service, new ScriptedDialogs(), false, new SettingsStore(_settingsPath));
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        var routes = vm.TableRows.OfType<HermesRouteRowViewModel>();
+        var selectable = routes.Single(r => !r.IsActive && r.Api == Row(vm, api.CredentialID));
+        IEnumerable<HermesRouteRowViewModel> Active() => routes.Where(r => r.IsActive && r.Api == selectable.Api);
+
+        selectable.SelectedChoice = selectable.Models.Single(choice => choice.Model == "model-a");
+        selectable.AddCommand.Execute(null);
+        var occupied = selectable.Models.Single(choice => choice.Model == "model-a");
+        Assert.False(occupied.IsSelectable);
+        Assert.Contains("备用 1", occupied.Label);
+        selectable.SelectedChoice = occupied;
+        Assert.NotEqual("model-a", selectable.SelectedChoice?.Model);
+        selectable.SelectedChoice = selectable.Models.Single(choice => choice.Model == "model-b");
+        selectable.AddCommand.Execute(null);
+        Assert.Equal(new[] { ("model-a", "备用 1"), ("model-b", "备用 2") },
+            Active().Select(r => (r.SelectedModel, r.Badge)));
+        Assert.All(selectable.Models, choice => Assert.False(choice.IsSelectable));
+        Assert.False(selectable.CanAdd);
+        Assert.Equal("已全部加入", selectable.AddLabel);
+        Assert.False(selectable.AddCommand.CanExecute(null));
+        selectable.AddCommand.Execute(null);
+        Assert.Equal(2, Active().Count());
+
+        Active().Single(r => r.SelectedModel == "model-a").RemoveCommand.Execute(null);
+        Assert.True(selectable.Models.Single(choice => choice.Model == "model-a").IsSelectable);
+        Assert.True(selectable.AddCommand.CanExecute(null));
+        Assert.Equal(original, File.ReadAllText(config));
+        Assert.False(File.Exists(auth));
+    }
+
+    [AvaloniaFact]
+    public async Task HermesOccupiedModelKeysNormalizeProviderAndModelWithoutBlockingAnotherProvider()
+    {
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
+        var auth = InitializeHermes(service);
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(auth)!, "config.yaml"), """
+            model: {provider: openai-codex, default: gpt-6.2-sol}
+            fallback_providers:
+              - {provider: 'custom:VENDOR-A', model: '  SHARED-Model  '}
+            providers:
+              vendor-a: {name: Vendor A, models: [shared-model, other-model]}
+              vendor-b: {name: Vendor B, models: [shared-model]}
+            """);
+        var vm = new MainWindowViewModel(service, new ScriptedDialogs(), false, new SettingsStore(_settingsPath));
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>()).ToggleCommand.Execute(null);
+        var routes = vm.TableRows.OfType<HermesRouteRowViewModel>();
+        var first = routes.Single(r => !r.IsActive && r.Title == "Vendor A");
+        var second = routes.Single(r => !r.IsActive && r.Title == "Vendor B");
+        var duplicate = Assert.Single(first.Models, choice => choice.Model == "shared-model");
+        Assert.False(duplicate.IsSelectable);
+        Assert.Contains("备用 1", duplicate.Label);
+        Assert.True(first.Models.Single(choice => choice.Model == "other-model").IsSelectable);
+        second.SelectedChoice = Assert.Single(second.Models);
+        Assert.True(second.AddCommand.CanExecute(null));
+        second.AddCommand.Execute(null);
+        var otherRoute = routes.Single(r => r.IsActive && r.Title == "Vendor B");
+        Assert.Equal("shared-model", otherRoute.SelectedModel);
+        Assert.Equal("备用 2", otherRoute.Badge);
+    }
+
+    [AvaloniaFact]
+    public async Task HermesPoolRemembersAstraAcrossRemoveAndReaddWithoutMovingPoolAccounts()
+    {
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
+        var auth = InitializeHermes(service);
+        var config = Path.Combine(Path.GetDirectoryName(auth)!, "config.yaml");
+        File.WriteAllText(config, """
+            model: {provider: openrouter, default: primary-model}
+            fallback_providers:
+              - {provider: openai-codex, model: gpt-6.2-sol}
+              - {provider: vendor, model: backup-model}
+            """);
+        var a = await AddAsync(service, "a@example.test", "acct-a", "fake-a", false);
+        var b = await AddAsync(service, "b@example.test", "acct-b", "fake-b", false);
+        service.ImportHermes(auth, null, [a, b]);
+        var originalAuth = File.ReadAllText(auth);
+        var originalConfig = File.ReadAllText(config);
+        var vm = new MainWindowViewModel(service, new ScriptedDialogs(), false, new SettingsStore(_settingsPath));
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        var routes = vm.TableRows.OfType<HermesRouteRowViewModel>();
+        var selectable = routes.Single(r => !r.IsActive && r.IsPool);
+        var active = routes.Single(r => r.IsActive && r.IsPool);
+        int[] Ranks() => [Row(vm, a).PoolRank, Row(vm, b).PoolRank];
+        Assert.Equal(new[] { 1, 2 }, Ranks());
+        Assert.Equal("gpt-6.2-sol", active.SelectedModel);
+        active.SelectedChoice = active.Models.Single(choice => choice.Model == "gpt-6.2-astra");
+        Assert.Contains("gpt-6.2-astra", selectable.PoolModelText);
+        active.MoveDownCommand.Execute(null);
+        Assert.Equal("已设备用 2", selectable.AddLabel);
+        Assert.Equal(new[] { 1, 2 }, Ranks());
+        Row(vm, b).MovePoolUpCommand.Execute(null);
+        Assert.Equal(new[] { 2, 1 }, Ranks());
+        Assert.Equal("备用 2", active.Badge);
+        selectable.PoolDisclosure.ToggleCommand.Execute(null);
+        Assert.Empty(vm.TableRows.OfType<AccountRowViewModel>());
+        active.RemoveCommand.Execute(null);
+        Assert.DoesNotContain(routes, r => r.IsActive && r.IsPool);
+        Assert.Empty(selectable.PoolModelText);
+        Assert.True(selectable.ShowModel);
+        Assert.True(selectable.ShowStrategy);
+        Assert.Equal("gpt-6.2-astra", selectable.SelectedModel);
+        selectable.SelectedStrategy = "轮流使用";
+        selectable.SelectedChoice = selectable.Models.Single(choice => choice.Model == "gpt-6.2-sol");
+        Assert.Equal("gpt-6.2-sol", selectable.SelectedModel);
+        selectable.SelectedChoice = selectable.Models.Single(choice => choice.Model == "gpt-6.2-astra");
+        Assert.Equal("加为备用", selectable.AddLabel);
+        selectable.AddCommand.Execute(null);
+        Assert.Equal("gpt-6.2-astra", routes.Single(r => r.IsActive && r.IsPool).SelectedModel);
+        Assert.Equal("轮流使用", selectable.SelectedStrategy);
+        Assert.Empty(vm.TableRows.OfType<AccountRowViewModel>());
+        selectable.PoolDisclosure.ToggleCommand.Execute(null);
+        Assert.Equal(new[] { b, a }, vm.TableRows.OfType<AccountRowViewModel>().Select(r => r.Row.CredentialId));
+        Assert.Equal(new[] { 2, 1 }, Ranks());
+        Assert.Equal(originalAuth, File.ReadAllText(auth));
+        Assert.Equal(originalConfig, File.ReadAllText(config));
+    }
+
+    [AvaloniaFact]
+    public async Task HermesDraftStaysWithItsTargetWhileOmpKeepsItsDiscardConfirmation()
+    {
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
+        var auth = InitializeHermes(service);
+        var account = await AddAsync(service, "a@example.test", "acct-a", "fake-a", false);
+        var dialogs = new ScriptedDialogs { Confirm = false };
+        var vm = new MainWindowViewModel(service, dialogs, false, new SettingsStore(_settingsPath));
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Row(vm, account).JoinPoolCommand.Execute(null);
+        Assert.Equal(1, vm.PendingPoolCount);
+        Assert.Equal(1, vm.PoolMemberCount);
+
+        vm.SwitchTargetOmp = true;
+        Assert.True(vm.SwitchTargetOmp);
+        Assert.Empty(dialogs.Confirms);
+        Assert.Empty(vm.PendingPoolText);
+        Assert.Equal(0, vm.PendingPoolCount);
+        Assert.Equal(0, vm.PoolMemberCount);
+        Assert.Equal("OMP 未连接", vm.TargetStatusText);
+        Assert.Collection(vm.TableRows.Cast<object>(),
+            row => Assert.Equal("0 个号在池 · openai-codex", Assert.IsType<SubscriptionPoolRowViewModel>(row).Detail),
+            row => Assert.Same(Row(vm, account), row));
+        vm.SwitchTargetHermes = true;
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.Empty(dialogs.Confirms);
+        Assert.Equal(1, vm.PendingPoolCount);
+        Assert.Equal(1, Row(vm, account).PoolRank);
+
+        vm.SwitchTargetOmp = true;
+        vm.AcceptPoolRead(new(SwitchTarget.Omp, Path.Combine(_root, "synthetic-omp"), null, 0,
+            new HashSet<PoolId>(), new HashSet<string>(), new OmpRotation([], 10, "confirm"), null));
+        vm.DefaultReserveText = "22";
+        Assert.Equal(1, vm.PendingPoolCount);
+        vm.SwitchTargetHermes = true;
+        Assert.True(vm.SwitchTargetOmp);
+        Assert.Contains("OMP", Assert.Single(dialogs.Confirms));
+        Assert.Equal("22", vm.DefaultReserveText);
+        dialogs.Confirm = true;
+        vm.SwitchTargetHermes = true;
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.True(vm.SwitchTargetHermes);
+        Assert.Equal(2, dialogs.Confirms.Count);
+        Assert.Empty(vm.DefaultReserveText);
+        Assert.Equal(1, vm.PendingPoolCount);
+        Assert.Equal(1, Row(vm, account).PoolRank);
+        Assert.False(File.Exists(auth));
+    }
+
+    [AvaloniaFact]
+    public async Task HermesReloadDiscardsDraftWhenTheProfilePathChanges()
+    {
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
+        var auth = InitializeHermes(service);
+        var account = await AddAsync(service, "a@example.test", "acct-a", "fake-a", false);
+        var dialogs = new ScriptedDialogs();
+        var vm = new MainWindowViewModel(service, dialogs, false, new SettingsStore(_settingsPath));
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Row(vm, account).JoinPoolCommand.Execute(null);
+        Assert.Equal(1, vm.PendingPoolCount);
+        vm.SwitchTargetOmp = true;
+        Assert.True(vm.SwitchTargetOmp);
+        var other = Directory.CreateDirectory(Path.Combine(_root, "other-hermes")).FullName;
+        File.WriteAllText(Path.Combine(other, "config.yaml"), "model: {provider: openai-codex, default: gpt-6.2-astra}");
+        service.Settings.HermesHome = other;
+        vm.SwitchTargetHermes = true;
+
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+
+        Assert.Contains("档案", vm.DisplayStatusText);
+        Assert.Contains("草稿", vm.DisplayStatusText);
+        Assert.Empty(dialogs.Confirms);
+        Assert.False(vm.CanWritePool);
+        Assert.Equal(0, vm.PendingPoolCount);
+        Assert.Equal(0, Row(vm, account).PoolRank);
+        Assert.Equal("gpt-6.2-astra", Assert.Single(vm.TableRows.OfType<HermesRouteRowViewModel>(), r => r.IsActive).SelectedModel);
+        service.Settings.HermesHome = Path.GetDirectoryName(auth);
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.Equal(0, vm.PendingPoolCount);
+        Assert.False(File.Exists(auth));
+        Assert.False(File.Exists(Path.Combine(other, "auth.json")));
+    }
+
+    [AvaloniaFact]
+    public async Task HermesSamePathReloadRefreshesCatalogAndWriteRevisionWithoutLosingStagedRoutes()
+    {
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
+        var auth = InitializeHermes(service);
+        var home = Path.GetDirectoryName(auth)!;
+        var config = Path.Combine(home, "config.yaml");
+        var original = """
+            model: {provider: openai-codex, default: gpt-6.2-sol}
+            providers:
+              vendor: {name: Vendor, models: [old-model]}
+            """;
+        File.WriteAllText(config, original);
+        var dialogs = new ScriptedDialogs();
+        var vm = new MainWindowViewModel(service, dialogs, false, new SettingsStore(_settingsPath));
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+        Assert.Single(vm.TableRows.OfType<HermesProvidersGroupRowViewModel>()).ToggleCommand.Execute(null);
+        var routes = vm.TableRows.OfType<HermesRouteRowViewModel>();
+        HermesRouteRowViewModel Vendor() => routes.Single(r => !r.IsActive && r.Title == "Vendor");
+        Vendor().AddCommand.Execute(null);
+        Assert.Equal(1, vm.PendingPoolCount);
+        vm.SwitchTargetOmp = true;
+        File.WriteAllText(config, original.Replace("[old-model]", "[old-model, new-model]", StringComparison.Ordinal)
+            + "\n# preserved on same-path write\n");
+        vm.SwitchTargetHermes = true;
+
+        await vm.ReloadAccountsCommand.ExecuteAsync(null);
+
+        Assert.Equal("old-model", routes.Single(r => r.IsActive && r.Title == "Vendor").SelectedModel);
+        Assert.Equal(1, vm.PendingPoolCount);
+        Vendor().SelectedChoice = Vendor().Models.Single(choice => choice.Model == "new-model");
+        Vendor().AddCommand.Execute(null);
+        await vm.WritePoolCommand.ExecuteAsync(null);
+
+        Assert.Empty(dialogs.Warnings);
+        Assert.Equal(0, vm.PendingPoolCount);
+        Assert.Equal(new[] { "old-model", "new-model" }, new HermesRoutingStore(service.Backups, home).Read().Fallbacks.Select(r => r.Model));
+        Assert.Contains("# preserved on same-path write", File.ReadAllText(config));
     }
 
     [AvaloniaTheory]
@@ -239,7 +514,7 @@ public sealed partial class SwitchTargetViewModelTests
         var c = await AddAsync(service, "c@example.test", "acct-c", "fake-c", false);
         var d = await AddAsync(service, "d@example.test", "acct-d", "fake-d", false);
         var api = await service.CreateApiProviderAsync(AccountActions.NewApiProviderId(), "备用 API", "https://api.example.test/v1",
-            ["api-model"], "fake-api-key", false, false);
+            ["api-model", "api-backup"], "fake-api-key", false, false);
         service.ImportHermes(auth, null, [a, b, c]);
         var raw = JsonNode.Parse(File.ReadAllText(auth))!;
         var entries = raw["credential_pool"]!["openai-codex"]!.AsArray();
@@ -255,8 +530,12 @@ public sealed partial class SwitchTargetViewModelTests
         Row(vm, c).LeavePoolCommand.Execute(null);
         vm.MovePoolBefore(Row(vm, b), Row(vm, a));
         var routes = vm.TableRows.OfType<HermesRouteRowViewModel>();
-        routes.Single(r => r.Api == Row(vm, api.CredentialID)).AddCommand.Execute(null);
-        routes.Single(r => r.IsPool).SelectedStrategy = "随机";
+        var selectable = routes.Single(r => !r.IsActive && r.Api == Row(vm, api.CredentialID));
+        selectable.SelectedChoice = selectable.Models.Single(choice => choice.Model == "api-model");
+        selectable.AddCommand.Execute(null);
+        selectable.SelectedChoice = selectable.Models.Single(choice => choice.Model == "api-backup");
+        selectable.AddCommand.Execute(null);
+        routes.Single(r => r.IsPool && !r.IsActive).SelectedStrategy = "随机";
         Assert.Equal(5, vm.PendingPoolCount);
 
         if (failRemove)
@@ -294,12 +573,18 @@ public sealed partial class SwitchTargetViewModelTests
         else
         {
             Assert.Empty(dialogs.Warnings);
-            Assert.Equal("custom:" + HermesApiSync.ProviderName(api.ProviderID), Assert.Single(persisted.Fallbacks).Provider);
+            var provider = "custom:" + HermesApiSync.ProviderName(api.ProviderID);
+            Assert.Equal(new[] { (provider, "api-model"), (provider, "api-backup") },
+                persisted.Fallbacks.Select(r => (r.Provider, r.Model)));
             Assert.Equal("random", persisted.Strategies["openai-codex"]);
             Assert.Equal(new[] { b, null, a, d }, diskPool.Members.Select(m => m.LocalId));
             Assert.Equal("unknown", diskPool.Members[1].Id);
             Assert.False(Row(vm, c).InPool);
-            Assert.Equal(2, backups.Count(bk => (string?)bk["configPath"] == config));
+            var configBackups = backups.Where(bk => (string?)bk["configPath"] == config).ToArray();
+            Assert.Equal(2, configBackups.Length); // one provider sync, one settings write for both fallbacks
+            var settingsBackup = Assert.Single(configBackups, bk =>
+                ((string)bk["configText"]!).Contains(HermesApiSync.ProviderName(api.ProviderID), StringComparison.Ordinal));
+            Assert.DoesNotContain("fallback_providers", (string)settingsBackup["configText"]!);
             Assert.Contains(authBackups, tokens => tokens.Contains("fake-c") && tokens.Contains("fake-d"));
             Assert.Contains(authBackups, tokens => !tokens.Contains("fake-c") && tokens.First() == "fake-a" && tokens.Contains("fake-d"));
         }
