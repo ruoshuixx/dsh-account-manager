@@ -183,7 +183,10 @@ public sealed class AccountMapper
 
         var models = new List<string>();
         var modelIds = new List<string>();
-        if (JsonMerge.Get(definition, "models") is JsonObject modelObject)
+        var visionModels = new HashSet<string>(StringComparer.Ordinal);
+        var useResponses = OpenAiApiProtocol.UsesResponses(package);
+        var modelObject = JsonMerge.Get(definition, "models") as JsonObject;
+        if (modelObject is not null)
         {
             foreach (var kv in modelObject)
             {
@@ -193,6 +196,12 @@ public sealed class AccountMapper
                 var modelName = string.IsNullOrWhiteSpace(declared) ? kv.Key : declared;
                 modelName = Mask(modelName);
                 if (!string.IsNullOrWhiteSpace(modelName)) { models.Add(modelName); }
+
+                var input = JsonMerge.Get(JsonMerge.Get(kv.Value, ProviderViewMapper.ExtraKey), "input");
+                if (input is JsonArray modalities
+                    ? modalities.Any(node => ModelVariantBuilder.IsInputModality(node, "image"))
+                    : ModelVariantBuilder.SupportsImagesByDefault(kv.Key, useResponses, baseRaw))
+                    visionModels.Add(modelId);
             }
         }
 
@@ -204,7 +213,8 @@ public sealed class AccountMapper
             Models = models,
             ModelIds = modelIds,
             EditableBaseUrl = EditableUrl(baseRaw),
-            FastTwinIds = ApiFastTwins.FindTwins(JsonMerge.Get(definition, "models"), baseRaw, OpenAiApiProtocol.UsesResponses(JsonMerge.GetString(definition, "package"))).ToList(),
+            FastTwinIds = ApiFastTwins.FindTwins(modelObject, baseRaw, useResponses).ToList(),
+            VisionModels = visionModels,
         };
 
         if (credential is null)

@@ -22,9 +22,18 @@ public class ApiProviderTemplateTests
         Assert.Equal(new[] { "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna" }, openai.Models);
         Assert.Equal("https://ark.cn-beijing.volces.com/api/coding/v3", Template("火山 Coding Plan").BaseUrl);
         Assert.Equal("https://ark.cn-beijing.volces.com/api/plan/v3", Template("火山 Agent Plan").BaseUrl);
-        Assert.Equal(new[] { "ark-code-latest", "deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k2.7-code", "minimax-m3", "doubao-seed-2.1-turbo", "glm-5.3", "doubao-seed-evolving", "deepseek-v4-pro" },
-            Template("火山 Coding Plan").Models);
-        Assert.Equal(Template("火山 Coding Plan").Models, Template("火山 Agent Plan").Models);
+        Assert.Equal(new[]
+        {
+            "ark-code-latest", "doubao-seed-evolving", "doubao-seed-2.1-pro", "doubao-seed-2.1-lite", "doubao-seed-2.0-mini",
+            "glm-5.4", "glm-5.3-flash", "glm-5.3", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy",
+            "deepseek-v4-flash", "deepseek-v4-pro", "kimi-k3.1-pro", "kimi-k2.8-preview",
+        }, Template("火山 Coding Plan").Models);
+        Assert.Equal(new[]
+        {
+            "ark-code-latest", "doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "deepseek-v4-flash", "glm-5.3-flash",
+            "doubao-seed-2.1-pro", "doubao-seed-evolving", "minimax-m4", "glm-5.4", "glm-5.3", "kimi-k2.8-preview",
+            "deepseek-v4-pro", "kimi-k3.1-pro", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy",
+        }, Template("火山 Agent Plan").Models);
         Assert.Equal("https://api.deepseek.com", Template("DeepSeek").BaseUrl);
         Assert.Equal(new[] { "deepseek-flash", "deepseek-v4-pro" }, Template("DeepSeek").Models);
         Assert.All(ApiProviderTemplates.All.Where(t => t.Name != "DeepSeek"), t => Assert.True(t.UseResponses));

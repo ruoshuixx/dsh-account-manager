@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+
 namespace AccountManager.Core.Models;
 
 /// <summary>Which family an account row belongs to.</summary>
@@ -90,6 +92,8 @@ public sealed class ProviderProjection
 
     /// <summary>Ids of the Fast twins (see <c>ApiFastTwins</c>) among <see cref="ModelIds"/>; the edit dialog hides them.</summary>
     public List<string> FastTwinIds { get; set; } = new();
+
+    public IReadOnlySet<string> VisionModels { get; set; } = FrozenSet<string>.Empty;
 }
 
 /// <summary>Result of a manual switch (activate) operation.</summary>

@@ -22,6 +22,10 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
     private int _generation;
     private bool _disposed;
     private CancellationTokenSource? _modelQuery;
+    private CancellationTokenSource? _planGuideQuery;
+    private readonly Dictionary<string, VisionModelOption> _visionById = new(StringComparer.Ordinal);
+    private IReadOnlyList<VisionModelOption> _visionModels = [];
+    private IReadOnlyDictionary<string, ModelQueryProperties>? _queriedLimits;
 
     public AddAccountViewModel(
         IAddAccountServices services,
@@ -62,6 +66,12 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
     /// <summary>The template names offered in the provider-name dropdown.</summary>
     public IReadOnlyList<string> TemplateNames => ApiProviderTemplates.Names;
 
+    public IReadOnlyList<VisionModelOption> VisionModels
+    {
+        get => _visionModels;
+        private set => SetProperty(ref _visionModels, value);
+    }
+
     /// <summary>What will be configured automatically for the current address and protocol (empty when nothing).</summary>
     public string AutoConfigHint => ApiProviderTemplates.AutoConfigHint(BaseUrl, UseResponses);
 
@@ -75,7 +85,11 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
     public bool CanSaveOAuth => CanOperate && IsOAuthTab && AuthorizationReady;
     public bool CanSaveApi => CanOperate && IsApiTab;
     [ObservableProperty] private bool _latestGptOnly = true;
-    public bool ShowGptFilter => OpenAiModelFilter.AppliesTo(OfficialModelList.MatchBase(BaseUrl));
+    private bool IsArkPlan => ModelVariantBuilder.IsArkPlanEndpoint(OfficialModelList.MatchBase(BaseUrl)?.AbsoluteUri);
+    public bool ShowGptFilter => IsArkPlan || OpenAiModelFilter.AppliesTo(OfficialModelList.MatchBase(BaseUrl));
+    public string RecommendedFilterLabel => IsArkPlan
+        ? "仅推荐模型（火山限时优惠）"
+        : "仅推荐模型（按 OpenAI 官方选型指南）";
     public bool CanQueryModels => CanSaveApi && OfficialModelList.MatchBase(BaseUrl) is not null && !string.IsNullOrWhiteSpace(ApiKey);
     public bool HasAuthorizationUrl => !string.IsNullOrEmpty(AuthorizationUrl);
     public bool IsOAuthTab => SelectedTabIndex == 0;
@@ -99,19 +113,88 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
     {
         OnPropertyChanged(nameof(UseChat));
         NotifyApiHints();
+        RefreshVisionDefaults();
     }
-    partial void OnBaseUrlChanged(string value) { NotifyApiHints(); OnPropertyChanged(nameof(ShowGptFilter)); QueryModelsCommand.NotifyCanExecuteChanged(); }
+    partial void OnBaseUrlChanged(string value)
+    {
+        NotifyApiHints();
+        OnPropertyChanged(nameof(ShowGptFilter));
+        OnPropertyChanged(nameof(RecommendedFilterLabel));
+        RefreshVisionDefaults();
+        QueryModelsCommand.NotifyCanExecuteChanged();
+    }
+
+    partial void OnModelsTextChanged(string value)
+    {
+        List<string> ids;
+        try { ids = ApiProviderValidation.ParseModels(value); }
+        catch (DshException) { VisionModels = []; return; }
+
+        var options = new VisionModelOption[ids.Count];
+        for (var i = 0; i < ids.Count; i++)
+        {
+            var option = GetVisionModel(ids[i]);
+            RefreshVisionDefault(option);
+            options[i] = option;
+        }
+        VisionModels = options;
+    }
+
+    private VisionModelOption GetVisionModel(string id)
+    {
+        if (!_visionById.TryGetValue(id, out var option))
+        {
+            _visionById.Add(id, option = new VisionModelOption(id));
+        }
+        return option;
+    }
+
+    private void RefreshVisionDefaults()
+    {
+        foreach (var option in VisionModels) { RefreshVisionDefault(option); }
+    }
+
+    private void RefreshVisionDefault(VisionModelOption option)
+    {
+        if (!option.HasSelection)
+        {
+            option.SetChecked(ModelVariantBuilder.SupportsImagesByDefault(option.Id, UseResponses, BaseUrl));
+        }
+    }
+
     partial void OnApiKeyChanged(string value) => QueryModelsCommand.NotifyCanExecuteChanged();
 
     partial void OnSelectedTemplateChanged(string? value)
     {
+        _planGuideQuery?.Cancel();
         // Picking a template (not typing) fills the empty fields; see ApiProviderTemplates.Apply.
         if (ApiProviderTemplates.Find(value) is not { } template) { return; }
+        var modelsWereEmpty = string.IsNullOrWhiteSpace(ModelsText);
         var applied = ApiProviderTemplates.Apply(template, BaseUrl, ModelsText, UseResponses);
         DisplayName = applied.Name;
         BaseUrl = applied.BaseUrl;
         ModelsText = applied.Models;
         UseResponses = applied.UseResponses;
+        if (modelsWereEmpty && ModelVariantBuilder.IsArkPlanEndpoint(template.BaseUrl))
+        {
+            _ = RefreshPlanModelsAsync(value, template.BaseUrl, applied.Models);
+        }
+    }
+
+    private async Task RefreshPlanModelsAsync(string? selection, string baseUrl, string fallback)
+    {
+        using var query = new CancellationTokenSource();
+        _planGuideQuery = query;
+        try
+        {
+            var result = await _services.ReadPlanGuideAsync(baseUrl, query.Token);
+            if (result is not null && !query.IsCancellationRequested && SelectedTemplate == selection && ModelsText == fallback)
+            {
+                ApplyModelQueryResult(result);
+            }
+        }
+        catch (OperationCanceledException) when (query.IsCancellationRequested) { }
+        finally { if (_planGuideQuery == query) { _planGuideQuery = null; } }
     }
 
     private void NotifyApiHints()
@@ -134,6 +217,7 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
         else
         {
             _modelQuery?.Cancel();
+            _planGuideQuery?.Cancel();
             StatusText = "正在准备授权链接 …";
             _ = PrimeAuthorizationAsync();
         }
@@ -159,6 +243,7 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
     private async Task QueryModelsAsync()
     {
         if (!CanQueryModels) { return; }
+        _planGuideQuery?.Cancel();
         using var query = new CancellationTokenSource();
         _modelQuery = query;
         var (url, key, previous) = (BaseUrl, ApiKey, ModelsText);
@@ -167,15 +252,28 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
         StatusText = "正在查询官方模型列表 …";
         try
         {
-            var result = await _services.QueryModelsAsync(url, key, LatestGptOnly, query.Token);
+            var result = await _services.QueryModelsAsync(url, key, ShowGptFilter && LatestGptOnly, query.Token);
             if (query.IsCancellationRequested) { return; }
             if (url != BaseUrl || key != ApiKey || previous != ModelsText) { StatusText = "输入已更改，请重新查询。"; return; }
-            ModelsText = string.Join(Environment.NewLine, result.Models);
+            ApplyModelQueryResult(result);
             StatusText = $"{result.Source}：已填入 {result.Models.Count} 个模型。可编辑后添加（最多 256 个）。";
         }
         catch (OperationCanceledException) when (query.IsCancellationRequested) { }
         catch (Exception ex) { if (!query.IsCancellationRequested) { ErrorText = _services.Secrets.Redact(ex.Message); StatusText = "模型列表未更改。"; } }
         finally { _modelQuery = null; IsBusy = false; }
+    }
+
+    private void ApplyModelQueryResult(ModelQueryResult result)
+    {
+        _queriedLimits = result.Properties;
+        if (_queriedLimits is not null)
+        {
+            foreach (var id in result.Models)
+            {
+                if (_queriedLimits.GetValueOrDefault(id)?.Image is bool image) { GetVisionModel(id).Select(image); }
+            }
+        }
+        ModelsText = string.Join(Environment.NewLine, result.Models);
     }
 
     [RelayCommand(CanExecute = nameof(CanOpenBrowser))]
@@ -332,8 +430,19 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
             var url = ApiProviderValidation.Endpoint(BaseUrl);
             var models = ApiProviderValidation.ParseModels(ModelsText);
             var key = ApiProviderValidation.Key(ApiKey, required: true);
+            var visionModels = new HashSet<string>(StringComparer.Ordinal);
+            Dictionary<string, ModelQueryProperties>? queriedLimits = null;
+            foreach (var model in models)
+            {
+                if (_visionById[model].IsChecked) { visionModels.Add(model); }
+                if (_queriedLimits?.TryGetValue(model, out var properties) == true)
+                {
+                    (queriedLimits ??= new(StringComparer.Ordinal)).Add(model, properties);
+                }
+            }
             StatusText = "正在备份并添加 API 供应商 …";
-            Result = await _services.CreateApiProviderAsync(_providerId, name, url, models, key, UseResponses, UseFast && ApiFastTwins.Qualifies(url, UseResponses));
+            Result = await _services.CreateApiProviderAsync(_providerId, name, url, models, key, UseResponses,
+                UseFast && ApiFastTwins.Qualifies(url, UseResponses), visionModels, queriedLimits);
         }
         catch (Exception ex) { ErrorText = _services.Secrets.Redact(ex.Message); }
         finally { IsSaving = false; }
@@ -366,7 +475,29 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
     {
         _disposed = true;
         _modelQuery?.Cancel();
+        _planGuideQuery?.Cancel();
         ApiKey = string.Empty;
         await CancelAuthorizationAsync();
     }
+}
+
+public sealed class VisionModelOption(string id) : ObservableObject
+{
+    private bool _isChecked;
+
+    public string Id { get; } = id;
+    internal bool HasSelection { get; private set; }
+    public bool IsChecked
+    {
+        get => _isChecked;
+        set { if (_isChecked != value) { Select(value); } }
+    }
+
+    internal void Select(bool value)
+    {
+        HasSelection = true;
+        SetChecked(value);
+    }
+
+    internal void SetChecked(bool value) => SetProperty(ref _isChecked, value, nameof(IsChecked));
 }

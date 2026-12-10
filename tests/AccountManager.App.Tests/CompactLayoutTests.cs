@@ -832,12 +832,14 @@ public sealed class CompactLayoutTests : IDisposable
     private sealed class FakeAddServices : IAddAccountServices
     {
         public Task<ModelQueryResult> QueryModelsAsync(string url, string key, bool recommended, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ModelQueryResult?> ReadPlanGuideAsync(string? baseUrl, CancellationToken ct) => throw new NotSupportedException();
         public SecretRegistry Secrets { get; } = new(false);
         public CodexOAuthService CreateOAuthService() => throw new InvalidOperationException();
         public IBrowserOAuthSession StartBrowserOAuthSession() => throw new InvalidOperationException();
         public Task<CodexAddPreview> PreviewCodexAuthorizationAsync(System.Text.Json.Nodes.JsonObject account) => throw new InvalidOperationException();
         public Task<AccountAddResult> SaveCodexAuthorizationAsync(CodexAddPreview preview, bool replaceExisting) => throw new InvalidOperationException();
-        public Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast)
+        public Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast,
+            IReadOnlySet<string>? visionModels, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits)
             => Task.FromResult(new AccountAddResult { Saved = true, ProviderID = id, Label = name });
     }
 }

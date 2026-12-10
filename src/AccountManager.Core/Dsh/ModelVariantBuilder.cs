@@ -76,9 +76,12 @@ public static class ModelVariantBuilder
     /// </summary>
     public static bool TryAddMissingOpenAiLimits(JsonObject entry, string modelId, string? baseUrl)
     {
-        if (!IsOpenAiOfficialEndpoint(baseUrl) || !IsGpt6Family(modelId)) { return false; }
+        if (!HasOpenAiLimits(modelId, baseUrl)) { return false; }
         return FillLimits(entry, OpenAiContextWindow, OpenAiMaxTokens, image: true);
     }
+
+    private static bool HasOpenAiLimits(string modelId, string? baseUrl)
+        => IsOpenAiOfficialEndpoint(baseUrl) && IsGpt6Family(modelId);
 
     /// <summary>The official OpenAI API: https, host <c>api.openai.com</c>, default port, path <c>/v1</c>, no userinfo, query or fragment.</summary>
     public static bool IsOpenAiOfficialEndpoint(string? baseUrl)
@@ -136,9 +139,18 @@ public static class ModelVariantBuilder
     /// <summary>Fills the documented limits of a DeepSeek model on its official endpoint where the entry does not set them (any protocol).</summary>
     public static bool TryAddMissingDeepSeekLimits(JsonObject entry, string modelId, string? baseUrl)
     {
-        if (!IsDeepSeekOfficialEndpoint(baseUrl) || DeepSeekModelOf(modelId) is not { } model) { return false; }
+        if (OfficialDeepSeekModel(modelId, baseUrl) is not { } model) { return false; }
         return FillLimits(entry, DeepSeekContextWindow, DeepSeekMaxTokens, model.Image);
     }
+
+    private static (string Id, bool Image)? OfficialDeepSeekModel(string modelId, string? baseUrl)
+        => IsDeepSeekOfficialEndpoint(baseUrl) ? DeepSeekModelOf(modelId) : null;
+
+    public static bool SupportsImagesByDefault(string modelId, bool useResponses, string? baseUrl)
+        => (useResponses && HasOpenAiLimits(modelId, baseUrl)) || OfficialDeepSeekModel(modelId, baseUrl) is { Image: true };
+
+    internal static bool IsInputModality(JsonNode? node, string modality)
+        => node is JsonValue value && value.TryGetValue<string>(out var text) && text == modality;
 
     private static bool FillLimits(JsonObject entry, int contextWindow, int maxTokens, bool image)
     {

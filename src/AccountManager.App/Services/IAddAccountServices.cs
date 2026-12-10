@@ -11,6 +11,7 @@ public interface IAddAccountServices
 {
     SecretRegistry Secrets { get; }
     Task<ModelQueryResult> QueryModelsAsync(string url, string key, bool recommended, CancellationToken ct);
+    Task<ModelQueryResult?> ReadPlanGuideAsync(string? baseUrl, CancellationToken ct);
     CodexOAuthService CreateOAuthService();
 
     /// <summary>
@@ -22,5 +23,6 @@ public interface IAddAccountServices
 
     Task<CodexAddPreview> PreviewCodexAuthorizationAsync(JsonObject account);
     Task<AccountAddResult> SaveCodexAuthorizationAsync(CodexAddPreview preview, bool replaceExisting);
-    Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast);
+    Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast,
+        IReadOnlySet<string>? visionModels = null, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits = null);
 }

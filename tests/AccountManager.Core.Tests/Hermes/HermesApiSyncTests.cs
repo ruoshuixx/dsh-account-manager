@@ -87,6 +87,107 @@ public sealed class HermesApiSyncTests : IDisposable
         Assert.Contains(originalEnv, Read(".env"));
     }
 
+    [Fact]
+    public void MergesLimitsIntoOwnedModelsWithoutLosingHandEditedOptionsOrRewritingUnchangedConfig()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (sync, _) = Setup();
+        var api = Api();
+        var (ids, _) = sync.Sync([api], []);
+        var config = Config;
+        var models = config["providers"]!["dsh-gateway.one"]!["models"]!;
+        models["vendor/a.b"] = JsonNode.Parse("""
+            {"supports_vision":false,"context_length":40000,"reasoning_efforts":["low","high"],
+             "custom":{"flags":[true,7,"7",null,0.5],"enabled":"true"}}
+            """);
+        models["second"] = JsonNode.Parse("""{"supports_vision":true,"context_length":8000,"max_tokens":4000}""");
+        models["manual"] = JsonNode.Parse("""{"supports_vision":false,"context_length":16000}""");
+        models["invalid"] = JsonNode.Parse("""{"supports_vision":true,"context_length":32000}""");
+        models["fractional"] = new JsonObject { ["context_length"] = 16000 };
+        models["non-map"] = new JsonArray(1, 2);
+        models["removed"] = new JsonObject { ["reasoning_efforts"] = new JsonArray("low") };
+        File.WriteAllText(PathOf("config.yaml"), config.ToJsonString());
+
+        api = api with
+        {
+            Models =
+            [
+                new("vendor/a.b", "A", null, Limits: JsonNode.Parse("""
+                    {"input":["text","image"],"contextWindow":128000,"maxTokens":32000}
+                    """)!.AsObject()),
+                new("second", "B", null, Limits: new JsonObject
+                    { ["input"] = new JsonArray("text"), ["contextWindow"] = 9000L }),
+                new("manual", "Manual", null),
+                new("invalid", "Invalid", null, Limits: new JsonObject { ["contextWindow"] = "32001", ["input"] = null }),
+                new("fractional", "Fractional", null, Limits: new JsonObject { ["contextWindow"] = 1200.5 }),
+                new("non-map", "Non-map", null),
+            ]
+        };
+        var writeCount = Writes.Length;
+        Assert.True(sync.Sync([api], ids).Changed);
+        Assert.Equal(@"set providers.dsh-gateway\.one", Assert.Single(Writes.Skip(writeCount)));
+        var updated = Provider(api.Id)["models"]!.AsObject();
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""
+            {"vendor/a.b":{"supports_vision":true,"context_length":128000,"reasoning_efforts":["low","high"],
+                           "custom":{"flags":[true,7,"7",null,0.5],"enabled":"true"}},
+             "second":{"context_length":9000,"max_tokens":4000},
+             "manual":{"supports_vision":false,"context_length":16000},
+             "invalid":{"context_length":32000},
+             "fractional":{"context_length":16000},
+             "non-map":{}}
+            """), updated));
+
+        var before = Writes;
+        Assert.False(sync.Sync([api], ids).Changed);
+        Assert.Equal(before, Writes);
+    }
+
+    [Fact]
+    public void RecognizesTypedModelOptionsInBlockYamlWithoutRewriting()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        const string variable = "HERMES_PROVIDER_DSH_GATEWAY_ONE_E02A69A5_API_KEY";
+        var reference = "${" + variable + "}";
+        var yaml = $$"""
+            providers:
+              dsh-gateway.one:
+                x-dsh-managed: dsh:Gateway.One
+                name: 测试 API & 合作方
+                api: https://fake.example.test/v1
+                transport: chat_completions
+                default_model: vendor/a.b
+                api_key: '{{reference}}'
+                models:
+                  vendor/a.b:
+                    supports_vision: yes
+                    context_length: 0x1f400
+                    reasoning_efforts: [low, high]
+                    custom: {enabled: !!str true, thresholds: [false, 4, 0.5, '4']}
+                  second: {}
+            """;
+        var (_, backups) = Setup(yaml, variable + "=fake-secret\n");
+        var cli = PathOf("hermes-yaml");
+        File.WriteAllText(cli, """
+            #!/bin/sh
+            case "$2" in
+                path) printf '%s\n' "$HERMES_HOME/config.yaml" ;;
+                env-path) printf '%s\n' "$HERMES_HOME/.env" ;;
+                get) printf '%s\n' '"fake-secret"' ;;
+                *) exit 1 ;;
+            esac
+            """);
+        File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var sync = new HermesApiSync(backups, _root, cli);
+        var api = Api() with
+        {
+            Models = [new("vendor/a.b", "A", null, Limits: new JsonObject
+                { ["input"] = new JsonArray("text", "image"), ["contextWindow"] = 128000 }), new("second", "B", null)]
+        };
+        Assert.False(sync.Sync([api], []).Changed);
+        Assert.Equal(yaml, Read("config.yaml"));
+        Assert.Empty(backups.ListBackups());
+    }
+
     [Theory]
     [InlineData("""{"providers":{"dsh-gateway.one":null}}""")]
     [InlineData("""{"providers":{"DSH-GATEWAY.ONE":{"enabled":false}}}""")]

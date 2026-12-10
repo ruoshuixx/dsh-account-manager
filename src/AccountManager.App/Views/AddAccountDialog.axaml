@@ -53,10 +53,25 @@
             <TextBlock Text="模型 list（每行一个或用逗号分隔）" FontWeight="SemiBold" />
             <TextBox Text="{Binding ModelsText, Mode=TwoWay}" AcceptsReturn="True" Height="76" TextWrapping="NoWrap"
                      Watermark="gpt-4o&#x0a;gpt-4o-mini" />
+            <TextBlock Text="识图" FontWeight="SemiBold" />
+            <ItemsControl ItemsSource="{Binding VisionModels}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:VisionModelOption">
+                  <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" Margin="0,0,12,0">
+                    <TextBlock Text="{Binding Id}" TextWrapping="Wrap" />
+                  </CheckBox>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
             <TextBlock Text="{Binding AutoConfigHint}" Classes="subtitle" TextWrapping="Wrap" IsVisible="{Binding AutoConfigHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             <TextBlock Text="API Key" FontWeight="SemiBold" />
             <TextBox Text="{Binding ApiKey, Mode=TwoWay}" PasswordChar="*" Watermark="填写供应商提供的密钥" />
-            <CheckBox Content="仅推荐模型（按 OpenAI 官方选型指南）" IsVisible="{Binding ShowGptFilter}" IsChecked="{Binding LatestGptOnly, Mode=TwoWay}" />
+            <CheckBox Content="{Binding RecommendedFilterLabel}" IsVisible="{Binding ShowGptFilter}" IsChecked="{Binding LatestGptOnly, Mode=TwoWay}" />
             <Button Content="查询官方模型并填入列表" Classes="toolbar" Command="{Binding QueryModelsCommand}" HorizontalAlignment="Left" />
             <TextBlock Text="API 协议" FontWeight="SemiBold" Margin="0,2,0,0" />
             <StackPanel Orientation="Horizontal" Spacing="16">

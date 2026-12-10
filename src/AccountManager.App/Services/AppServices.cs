@@ -203,6 +203,9 @@ public sealed partial class AppServices : IAddAccountServices
     public Task<ModelQueryResult> QueryModelsAsync(string url, string key, bool recommended, CancellationToken ct)
         => _modelList.QueryAsync(url, key, recommended, ct);
 
+    public Task<ModelQueryResult?> ReadPlanGuideAsync(string? baseUrl, CancellationToken ct)
+        => _modelList.ReadPlanGuideAsync(baseUrl, ct);
+
     public async Task<ModelQueryResult> QueryModelsAsync(AccountRow row, string url, string key, bool recommended, CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(key)) { return await QueryModelsAsync(url, key, recommended, ct).ConfigureAwait(false); }
@@ -224,8 +227,10 @@ public sealed partial class AppServices : IAddAccountServices
     }
 
     public Task<ApiSaveResult> SaveApiAsync(AccountRow row, string displayName, string baseUrl, IReadOnlyList<string> models, string? newKey,
-        bool useResponses, bool fast, CancellationToken ct = default)
-        => Actions.UpdateManagedApiProviderAsync(row.CredentialId, row.Provider, displayName, baseUrl, models, newKey, useResponses, null, fast, ct);
+        bool useResponses, bool fast, CancellationToken ct = default, IReadOnlySet<string>? visionModels = null,
+        IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits = null)
+        => Actions.UpdateManagedApiProviderAsync(row.CredentialId, row.Provider, displayName, baseUrl, models, newKey, useResponses,
+            null, fast, ct, visionModels, queriedLimits);
 
     /// <summary>The OAuth client follows the platform's default proxy settings, like the quota queries do.</summary>
     public CodexOAuthService CreateOAuthService() => new(Secrets, useProxy: true);
@@ -236,8 +241,9 @@ public sealed partial class AppServices : IAddAccountServices
     public Task<AccountAddResult> SaveCodexAuthorizationAsync(CodexAddPreview preview, bool replaceExisting)
         => Actions.SaveCodexAuthorizationAsync(preview, replaceExisting);
 
-    public Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast)
-        => Actions.CreateManagedApiProviderAsync(id, name, url, models, key, useResponses, fast);
+    public Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast,
+        IReadOnlySet<string>? visionModels = null, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits = null)
+        => Actions.CreateManagedApiProviderAsync(id, name, url, models, key, useResponses, fast, visionModels: visionModels, queriedLimits: queriedLimits);
 
     public Task<ExportResult> ExportAsync(IReadOnlyList<string> credentialIds, string path, CancellationToken ct = default)
         => Export.ExportAsync(credentialIds, path, ct);

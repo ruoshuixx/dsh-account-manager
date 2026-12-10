@@ -260,6 +260,131 @@ public class DshServicesTests
     }
 
     [Fact]
+    public async Task ApiCreationAppliesVisionAndQueriedLimitsOverOfficialDefaults()
+    {
+        using var f = new DshFixture();
+        const string url = "https://api.openai.com/v1";
+        const string official = "gpt-6.2-sol";
+        string[] models = [official, "manual", "plain"];
+        var chosen = new HashSet<string>(StringComparer.Ordinal) { "manual" };
+        var limits = new Dictionary<string, ModelQueryProperties>(StringComparer.Ordinal)
+        {
+            [official] = new(256000, 32000, true),
+            ["manual"] = new(null, 16000, false),
+            ["not-selected"] = new(64000, 8000, true),
+        };
+        var id = AccountActions.NewApiProviderId();
+        var added = await f.Actions.CreateManagedApiProviderAsync(id, "Custom", url, models, "fake-key-1", true,
+            visionModels: chosen, queriedLimits: limits);
+        Assert.True(added.Complete, added.Warning);
+
+        var legacyId = AccountActions.NewApiProviderId();
+        var legacy = await f.Actions.CreateManagedApiProviderAsync(legacyId, "Legacy", url, models, "fake-key-2", true, false);
+        Assert.True(legacy.Complete, legacy.Warning);
+
+        var providers = (await f.Backend.GetConfigEntriesAsync())[0]!["info"]!["providers"]!;
+        var saved = providers[id]!["models"]!;
+        var officialOptions = saved[official]![ProviderViewMapper.ExtraKey]!;
+        Assert.True(JsonNode.DeepEquals(new JsonArray("text"), officialOptions["input"]));
+        Assert.Equal(256000, officialOptions["contextWindow"]!.GetValue<long>());
+        Assert.Equal(32000, officialOptions["maxTokens"]!.GetValue<long>());
+        var manualOptions = saved["manual"]![ProviderViewMapper.ExtraKey]!;
+        Assert.True(JsonNode.DeepEquals(new JsonArray("text", "image"), manualOptions["input"]));
+        Assert.Equal(16000, manualOptions["maxTokens"]!.GetValue<long>());
+        Assert.Null(manualOptions["contextWindow"]);
+        Assert.Null(saved["plain"]![ProviderViewMapper.ExtraKey]);
+        Assert.Null(saved["not-selected"]);
+
+        var legacyModels = providers[legacyId]!["models"]!;
+        var legacyOptions = legacyModels[official]![ProviderViewMapper.ExtraKey]!;
+        Assert.True(JsonNode.DeepEquals(new JsonArray("text", "image"), legacyOptions["input"]));
+        Assert.Equal(ModelVariantBuilder.OpenAiContextWindow, legacyOptions["contextWindow"]!.GetValue<long>());
+        Assert.Equal(ModelVariantBuilder.OpenAiMaxTokens, legacyOptions["maxTokens"]!.GetValue<long>());
+        Assert.Null(legacyModels["manual"]![ProviderViewMapper.ExtraKey]);
+    }
+
+    [Fact]
+    public async Task ApiEditAppliesOnlySelectedVisionAndQueriedLimitsToRetainedModels()
+    {
+        using var f = new DshFixture();
+        const string id = "ark-test";
+        const string url = "https://ark.cn-beijing.volces.com/api/coding/v3";
+        var provider = JsonNode.Parse("""
+            {"displayName":"Example","api":"openai-responses","models":[
+                {"id":"with-vision","input":["audio","image"],"contextWindow":1024,"maxTokens":256,"reasoningEfforts":{"high":"high"}},
+                {"id":"without-vision","input":["audio","image"],"contextWindow":512},
+                {"id":"image-only","input":["image"]},
+                {"id":"deepseek-v4-pro","maxTokens":123,"custom":{"answer":true}},
+                {"id":"plain"}
+            ]}
+            """)!.AsObject();
+        provider["baseURL"] = url;
+        ProfilePatchDocument.Update(f.PatchPath, doc => doc.SetProvider(id, provider));
+        JsonArray ReadModels() => ProfilePatchDocument.Load(f.PatchPath).GetProviders()![id]!["models"]!.AsArray();
+        var before = ReadModels();
+        var ids = before.Select(model => model!["id"]!.GetValue<string>()).ToArray();
+        IReadOnlySet<string> checkedIds = new HashSet<string>(StringComparer.Ordinal) { "with-vision", "new-vision" };
+        var queried = new Dictionary<string, ModelQueryProperties>(StringComparer.Ordinal)
+        {
+            ["with-vision"] = new(1024000, 128000, false), // The user's tick overrides the guide's modality.
+            ["without-vision"] = new(null, 64000, true),
+            ["not-retained"] = new(1000, 1000, true),
+        };
+
+        var result = await f.Actions.UpdateManagedApiProviderAsync("", id, null, url, [.. ids, "new-vision"], null, true,
+            null, false, visionModels: checkedIds, queriedLimits: queried);
+
+        Assert.True(result.Complete, result.Warning);
+        var saved = ReadModels();
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["audio","image","text"]"""), saved[0]!["input"]));
+        Assert.Equal(1024000, saved[0]!["contextWindow"]!.GetValue<long>());
+        Assert.Equal(128000, saved[0]!["maxTokens"]!.GetValue<long>());
+        Assert.Equal(before[0]!["reasoningEfforts"]!.ToJsonString(), saved[0]!["reasoningEfforts"]!.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(new JsonArray("audio"), saved[1]!["input"]));
+        Assert.Equal(512, saved[1]!["contextWindow"]!.GetValue<long>());
+        Assert.Equal(64000, saved[1]!["maxTokens"]!.GetValue<long>());
+        Assert.True(JsonNode.DeepEquals(new JsonArray("text"), saved[2]!["input"]));
+        // Documented tiers are still backfilled on a dialog save; the user's own fields stay.
+        Assert.Equal(123, saved[3]!["maxTokens"]!.GetValue<long>());
+        Assert.Equal(before[3]!["custom"]!.ToJsonString(), saved[3]!["custom"]!.ToJsonString());
+        Assert.NotNull(saved[3]!["reasoningEfforts"]);
+        Assert.Null(saved[3]!["input"]);
+        Assert.Equal(before[4]!.ToJsonString(), saved[4]!.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(new JsonArray("text", "image"), saved[5]!["input"]));
+        Assert.DoesNotContain(saved, model => model!["id"]!.GetValue<string>() == "not-retained");
+        var row = Assert.Single((await f.Snapshot.GetSnapshotAsync()).Accounts);
+        Assert.True(row.Definition!.VisionModels.SetEquals(checkedIds));
+
+        var legacy = await f.Actions.UpdateManagedApiProviderAsync("", id, null, url, [.. ids, "new-vision"], null, true);
+        Assert.True(legacy.Complete, legacy.Warning);
+        var legacyModels = ReadModels();
+        Assert.Equal(saved[0]!.ToJsonString(), legacyModels[0]!.ToJsonString());
+        Assert.Equal(saved[4]!.ToJsonString(), legacyModels[4]!.ToJsonString());
+        Assert.Equal(saved[3]!.ToJsonString(), legacyModels[3]!.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("https://api.openai.com/v1", "gpt-6.2-sol", "gpt-6.1-sol", true)]
+    [InlineData("https://api.deepseek.com/v1", "deepseek-flash", "deepseek-v4-flash", false)]
+    public void StoredModalitiesTakePrecedenceOverOfficialVisionDefaults(string url, string inferred, string textOnly, bool responses)
+    {
+        using var f = new DshFixture();
+        var view = new JsonObject
+        {
+            ["package"] = OpenAiApiProtocol.PackageFor(responses),
+            ["settings"] = new JsonObject { ["baseURL"] = url },
+            ["models"] = new JsonObject
+            {
+                [inferred] = new JsonObject(),
+                [textOnly] = new JsonObject { [ProviderViewMapper.ExtraKey] = new JsonObject { ["input"] = new JsonArray("text") } },
+                ["custom-vision"] = new JsonObject { [ProviderViewMapper.ExtraKey] = new JsonObject { ["input"] = new JsonArray("image") } },
+            },
+        };
+        var row = f.Mapper.ConvertProviderOverview("example", view, null);
+        Assert.True(row.Definition!.VisionModels.SetEquals([inferred, "custom-vision"]));
+    }
+
+    [Fact]
     public async Task ApiValidationRejectsUnsafeInputsBeforeAnythingIsWritten()
     {
         using var f = new DshFixture(null, "[]\n");

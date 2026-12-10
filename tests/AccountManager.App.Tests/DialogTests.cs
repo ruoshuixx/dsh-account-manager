@@ -12,6 +12,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using Avalonia.Threading;
 using Xunit;
 
 [assembly: AvaloniaTestApplication(typeof(AccountManager.App.Tests.TestAppBuilder))]
@@ -103,6 +104,65 @@ public class DialogTests
             Assert.Null(await pending);
         }
         finally { owner.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task EditorKeepsVisionChoicesByIdAndAppliesOnlyKnownQueryModalities()
+    {
+        const string url = "https://ark.cn-beijing.volces.com/api/plan/v3";
+        var (owner, dialog, pending) = await OpenEditorAsync(new ApiConfigInput
+        {
+            Title = "Example", BaseUrl = url, Models = ["keep", "now-text", "forget"],
+            VisionModels = new HashSet<string> { "keep", "now-text", "forget" }, HasCredential = true,
+            QueryModelsAsync = (_, _, recommended, _) =>
+            {
+                Assert.True(recommended);
+                return Task.FromResult(new ModelQueryResult(["now-text", "keep", "found", "query-removed"], "test",
+                    new Dictionary<string, ModelQueryProperties>
+                    {
+                        ["keep"] = new(null, null, null),
+                        ["now-text"] = new(128000, null, false),
+                        ["found"] = new(1024000, 128000, true),
+                        ["query-removed"] = new(64000, null, true),
+                    }));
+            },
+        });
+        try
+        {
+            var recommendation = dialog.FindControl<CheckBox>("LatestGptBox")!;
+            Assert.True(recommendation.IsVisible);
+            Assert.True(recommendation.IsChecked);
+            Assert.Equal("仅推荐模型（火山限时优惠）", recommendation.Content);
+            var editor = dialog.FindControl<TextBox>("ModelsBox")!;
+            var panel = dialog.FindControl<WrapPanel>("VisionModelsPanel")!;
+            CheckBox Box(string id) => panel.Children.OfType<CheckBox>().Single(b => (string?)b.Content == id);
+            Assert.True(Box("keep").IsChecked);
+            editor.Text = "fresh，keep\nnow-text,fresh";
+            Assert.Equal(new[] { "fresh", "keep", "now-text" }, panel.Children.OfType<CheckBox>().Select(b => (string?)b.Content));
+            Box("fresh").IsChecked = true;
+
+            Click(dialog, "查询官方模型并替换列表");
+            Assert.True(Box("keep").IsChecked);
+            Assert.False(Box("now-text").IsChecked);
+            Assert.True(Box("found").IsChecked);
+            Assert.True(Box("query-removed").IsChecked);
+
+            var longId = new string('m', 512);
+            editor.Text = string.Join(',', new[] { "keep", "found", "now-text", "fresh", longId }
+                .Concat(Enumerable.Range(0, 12).Select(i => $"example-model-{i}")));
+            Assert.True(Box("fresh").IsChecked);
+            Box("found").IsChecked = false;
+            dialog.UpdateLayout();
+            Assert.True(Box(longId).Bounds.Right <= panel.Bounds.Width);
+            Assert.True(Box("example-model-11").Bounds.Top > Box("keep").Bounds.Top);
+
+            Click(dialog, "保存");
+            var result = Assert.IsType<ApiConfigResult>(await pending);
+            Assert.True(result.VisionModels.SetEquals(["keep", "fresh"]));
+            Assert.Equal(128000, result.QueriedLimits!["found"].MaxTokens);
+            Assert.False(result.QueriedLimits.ContainsKey("query-removed"));
+        }
+        finally { dialog.Close(); owner.Close(); }
     }
 
     [AvaloniaFact]
@@ -250,6 +310,119 @@ public class DialogTests
         Assert.StartsWith("api-", vm.Result.ProviderID);
         Assert.True(services.UseResponses);
         Assert.Equal(new[] { "a", "b" }, services.Models);
+    }
+
+    [AvaloniaFact]
+    public async Task AddApiRecommendationFollowsTheOfficialEndpointAndCheckBox()
+    {
+        var services = new FakeAddServices();
+        await using var vm = new AddAccountViewModel(services, new DialogService(() => null))
+        {
+            SelectedTabIndex = 1, ApiKey = "fake-key", BaseUrl = "https://ark.cn-beijing.volces.com/api/coding/v3",
+        };
+        var dialog = new AddAccountDialog { DataContext = vm };
+        dialog.Show();
+        try
+        {
+            dialog.UpdateLayout();
+            var filter = Assert.Single(dialog.GetVisualDescendants().OfType<CheckBox>(),
+                c => c.Content is string label && label.StartsWith("仅推荐模型"));
+            Assert.True(filter.IsVisible);
+            Assert.Equal("仅推荐模型（火山限时优惠）", filter.Content);
+            await vm.QueryModelsCommand.ExecuteAsync(null);
+
+            vm.BaseUrl = "https://ark.cn-beijing.volces.com/api/plan/v3/";
+            Assert.True(filter.IsVisible);
+            Assert.Equal("仅推荐模型（火山限时优惠）", filter.Content);
+            filter.IsChecked = false;
+            await vm.QueryModelsCommand.ExecuteAsync(null);
+
+            vm.BaseUrl = "https://api.openai.com/v1";
+            Assert.True(filter.IsVisible);
+            Assert.Equal("仅推荐模型（按 OpenAI 官方选型指南）", filter.Content);
+            filter.IsChecked = true;
+            await vm.QueryModelsCommand.ExecuteAsync(null);
+
+            vm.BaseUrl = "https://ark.cn-beijing.volces.com/api/v3";
+            Assert.False(filter.IsVisible);
+            await vm.QueryModelsCommand.ExecuteAsync(null);
+            Assert.Equal(new[] { true, false, true, false }, services.Recommendations);
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task AddApiUsesQueryModalitiesButSavesTheUsersTicksAndOnlyRetainedLimits()
+    {
+        var limits = new Dictionary<string, ModelQueryProperties>
+        {
+            ["on"] = new(256000, 32000, true),
+            ["off"] = new(null, 16000, false),
+            ["unknown"] = new(128000, null, null),
+            ["drop"] = new(64000, null, true),
+        };
+        var services = new FakeAddServices { QueryResult = new(["on", "off", "unknown", "drop"], "test", limits) };
+        await using var vm = new AddAccountViewModel(services, new DialogService(() => null))
+        {
+            SelectedTabIndex = 1, DisplayName = "Ark", ApiKey = "fake-key",
+            BaseUrl = "https://ark.cn-beijing.volces.com/api/coding/v3", ModelsText = "off,unknown",
+        };
+        var dialog = new AddAccountDialog { DataContext = vm };
+        dialog.Show();
+        try
+        {
+            CheckBox Box(string id) => Assert.Single(dialog.GetVisualDescendants().OfType<CheckBox>(),
+                c => c.Content is TextBlock { Text: var text } && text == id);
+            dialog.UpdateLayout();
+            Assert.False(Box("off").IsChecked);
+            Box("off").IsChecked = true;
+            Box("unknown").IsChecked = true;
+
+            await vm.QueryModelsCommand.ExecuteAsync(null);
+            dialog.UpdateLayout();
+            Assert.True(Box("on").IsChecked);
+            Assert.False(Box("off").IsChecked);
+            Assert.True(Box("unknown").IsChecked);
+
+            Box("off").IsChecked = true;
+            await vm.QueryModelsCommand.ExecuteAsync(null); // Same model text must still apply Image=false.
+            Assert.False(Box("off").IsChecked);
+            Box("on").IsChecked = false;
+
+            vm.ModelsText = string.Empty;
+            vm.ModelsText = "unknown,off,on,manual";
+            dialog.UpdateLayout();
+            Assert.True(Box("unknown").IsChecked);
+            Assert.False(Box("on").IsChecked);
+            Box("manual").IsChecked = true;
+
+            await vm.SaveApiCommand.ExecuteAsync(null);
+            Assert.True(services.VisionModels!.SetEquals(["unknown", "manual"]));
+            Assert.Equal(3, services.QueriedLimits!.Count);
+            foreach (var id in new[] { "unknown", "off", "on" }) { Assert.Equal(limits[id], services.QueriedLimits[id]); }
+        }
+        finally { dialog.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task AddApiRefreshesOfficialVisionDefaultsWithoutOverwritingManualSelections()
+    {
+        await using var vm = new AddAccountViewModel(new FakeAddServices(), new DialogService(() => null))
+        {
+            BaseUrl = "https://api.openai.com/v1", ModelsText = "gpt-6-astra,gpt-6.1-sol",
+        };
+        var astra = vm.VisionModels[0];
+        var sol = vm.VisionModels[1];
+        Assert.False(astra.IsChecked);
+        vm.UseResponses = true;
+        Assert.True(astra.IsChecked);
+        Assert.True(sol.IsChecked);
+        astra.IsChecked = false;
+        vm.BaseUrl = "https://gw.example.test/v1";
+        Assert.False(sol.IsChecked);
+        vm.BaseUrl = "https://api.openai.com/v1";
+        Assert.True(sol.IsChecked);
+        Assert.False(astra.IsChecked);
     }
 
     [AvaloniaFact]
@@ -574,6 +747,38 @@ public class DialogTests
     }
 
     [AvaloniaFact]
+    public async Task EditorTemplateRefreshUsesDocumentModelsAndLimitsWithoutQueryStatus()
+    {
+        var guide = new TaskCompletionSource<ModelQueryResult?>();
+        var (owner, dialog, pending) = await OpenEditorAsync(new ApiConfigInput
+        {
+            Title = "Example",
+            ReadPlanGuideAsync = (url, _) =>
+            {
+                Assert.Equal("https://ark.cn-beijing.volces.com/api/plan/v3", url);
+                return guide.Task;
+            },
+        });
+        try
+        {
+            dialog.FindControl<ComboBox>("NameBox")!.SelectedItem = "火山 Agent Plan";
+            var models = dialog.FindControl<TextBox>("ModelsBox")!;
+            Assert.StartsWith("ark-code-latest", models.Text);
+            var properties = new ModelQueryProperties(256000, 128000, true);
+            guide.SetResult(new(["document-model"], "test", new Dictionary<string, ModelQueryProperties> { ["document-model"] = properties }));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("document-model", models.Text);
+            Assert.True(string.IsNullOrEmpty(dialog.FindControl<TextBlock>("QueryStatus")!.Text));
+            Click(dialog, "保存");
+            var result = Assert.IsType<ApiConfigResult>(await pending);
+            Assert.Equal(new[] { "document-model" }, result.Models);
+            Assert.Contains("document-model", result.VisionModels);
+            Assert.Equal(properties, result.QueriedLimits!["document-model"]);
+        }
+        finally { dialog.Close(); owner.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task TypingACustomProviderNameStillWorks()
     {
         var (owner, dialog, pending) = await OpenEditorAsync(new ApiConfigInput
@@ -674,6 +879,75 @@ public class DialogTests
         finally { dialog.Close(); }
     }
 
+    [AvaloniaTheory]
+    [InlineData("火山 Coding Plan", "coding", false)]
+    [InlineData("火山 Agent Plan", "plan", true)]
+    public async Task AddTemplateRefreshReplacesOnlyTheUntouchedFallback(string name, string route, bool editModels)
+    {
+        var guide = new TaskCompletionSource<ModelQueryResult?>();
+        var services = new FakeAddServices
+        {
+            ReadGuide = (url, _) =>
+            {
+                Assert.Equal($"https://ark.cn-beijing.volces.com/api/{route}/v3", url);
+                return guide.Task;
+            },
+        };
+        await using var vm = new AddAccountViewModel(services, new DialogService(() => null)) { SelectedTabIndex = 1 };
+        var status = vm.StatusText;
+        vm.SelectedTemplate = name;
+        Assert.StartsWith("ark-code-latest", vm.ModelsText);
+        if (editModels) { vm.ModelsText = "my-model"; }
+
+        var properties = new ModelQueryProperties(256000, 128000, true);
+        guide.SetResult(new(["document-model"], "test", new Dictionary<string, ModelQueryProperties> { ["document-model"] = properties }));
+        Dispatcher.UIThread.RunJobs();
+        var expected = editModels ? "my-model" : "document-model";
+        Assert.Equal(expected, vm.ModelsText);
+        Assert.Equal(!editModels, Assert.Single(vm.VisionModels).IsChecked);
+        Assert.Equal(status, vm.StatusText);
+        Assert.Empty(vm.ErrorText);
+
+        vm.ApiKey = "fake-key";
+        await vm.SaveApiCommand.ExecuteAsync(null);
+        Assert.Equal(new[] { expected }, services.Models);
+        if (editModels) { Assert.Null(services.QueriedLimits); }
+        else { Assert.Equal(properties, services.QueriedLimits!["document-model"]); }
+    }
+
+    [AvaloniaFact]
+    public async Task ChangingAddTemplateCancelsAndDiscardsItsOldGuide()
+    {
+        var guide = new TaskCompletionSource<ModelQueryResult?>();
+        CancellationToken token = default;
+        var services = new FakeAddServices { ReadGuide = (_, ct) => { token = ct; return guide.Task; } };
+        await using var vm = new AddAccountViewModel(services, new DialogService(() => null)) { SelectedTabIndex = 1 };
+        vm.SelectedTemplate = "火山 Coding Plan";
+        var fallback = vm.ModelsText;
+
+        vm.SelectedTemplate = "火山 Agent Plan";
+        Assert.True(token.IsCancellationRequested);
+        guide.SetResult(new(["stale-model"], "test"));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(fallback, vm.ModelsText);
+    }
+
+    [AvaloniaFact]
+    public async Task MissingAddTemplateGuideKeepsFallbackWithoutAnError()
+    {
+        var guide = new TaskCompletionSource<ModelQueryResult?>();
+        var services = new FakeAddServices { ReadGuide = (_, _) => guide.Task };
+        await using var vm = new AddAccountViewModel(services, new DialogService(() => null)) { SelectedTabIndex = 1 };
+        vm.SelectedTemplate = "火山 Agent Plan";
+        var fallback = vm.ModelsText;
+        Assert.StartsWith("ark-code-latest", fallback);
+
+        guide.SetResult(null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(fallback, vm.ModelsText);
+        Assert.Empty(vm.ErrorText);
+    }
+
     [AvaloniaFact]
     public async Task PickingATemplateInTheAddFormKeepsWhatWasAlreadyTyped()
     {
@@ -702,12 +976,22 @@ public class DialogTests
     private sealed class FakeAddServices : IAddAccountServices
     {
         public SecretRegistry Secrets { get; } = new(false);
+        public List<bool> Recommendations { get; } = [];
+        public ModelQueryResult QueryResult = new(["gpt-example", "gpt-example-fast"], "test");
+        public Func<string?, CancellationToken, Task<ModelQueryResult?>>? ReadGuide;
+        public Task<ModelQueryResult?> ReadPlanGuideAsync(string? baseUrl, CancellationToken ct)
+            => ReadGuide?.Invoke(baseUrl, ct) ?? throw new InvalidOperationException("Unexpected plan guide request");
         public Task<ModelQueryResult> QueryModelsAsync(string url, string key, bool recommended, CancellationToken ct)
-            => Task.FromResult(new ModelQueryResult(new[] { "gpt-example", "gpt-example-fast" }, "test"));
+        {
+            Recommendations.Add(recommended);
+            return Task.FromResult(QueryResult);
+        }
         public int Writes;
         public bool UseResponses;
         public bool Fast;
         public IReadOnlyList<string> Models = Array.Empty<string>();
+        public IReadOnlySet<string>? VisionModels;
+        public IReadOnlyDictionary<string, ModelQueryProperties>? QueriedLimits;
         public Task? WaitBeforeSave;
 
         /// <summary>Set true to let the synthetic OAuth session be created in Task 5 tests.</summary>
@@ -725,12 +1009,15 @@ public class DialogTests
 
         public Task<CodexAddPreview> PreviewCodexAuthorizationAsync(JsonObject account) => throw new InvalidOperationException();
         public Task<AccountAddResult> SaveCodexAuthorizationAsync(CodexAddPreview preview, bool replaceExisting) => throw new InvalidOperationException();
-        public async Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast)
+        public async Task<AccountAddResult> CreateApiProviderAsync(string id, string name, string url, IReadOnlyList<string> models, string key, bool useResponses, bool fast,
+            IReadOnlySet<string>? visionModels, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits)
         {
             Writes++;
             Models = models;
             UseResponses = useResponses;
             Fast = fast;
+            VisionModels = visionModels;
+            QueriedLimits = queriedLimits;
             if (WaitBeforeSave is not null) { await WaitBeforeSave; }
             return new AccountAddResult { Saved = true, ProviderID = id, Label = name };
         }

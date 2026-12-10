@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Windows.Input;
 using AccountManager.Core.Actions;
 using AccountManager.Core.Dsh;
@@ -19,11 +20,14 @@ public sealed class ApiConfigInput
 
     public IReadOnlyList<string> Models { get; init; } = Array.Empty<string>();
 
+    public IReadOnlySet<string> VisionModels { get; init; } = FrozenSet<string>.Empty;
+
     public bool UseResponses { get; init; }
 
     /// <summary>True when a local key credential exists (blank key preserves it).</summary>
     public bool HasCredential { get; init; }
     public Func<string, string, bool, CancellationToken, Task<ModelQueryResult>>? QueryModelsAsync { get; init; }
+    public Func<string, CancellationToken, Task<ModelQueryResult?>>? ReadPlanGuideAsync { get; init; }
 
     /// <summary>The provider has Fast twin models (hidden from <see cref="Models"/>); the dialog's Fast tick starts from this.</summary>
     public bool HasFast { get; init; }
@@ -103,6 +107,10 @@ public sealed class ApiConfigResult
     public string BaseUrl { get; init; } = string.Empty;
 
     public List<string> Models { get; init; } = new();
+
+    public IReadOnlySet<string> VisionModels { get; init; } = FrozenSet<string>.Empty;
+
+    public IReadOnlyDictionary<string, ModelQueryProperties>? QueriedLimits { get; init; }
 
     public bool UseResponses { get; init; }
 

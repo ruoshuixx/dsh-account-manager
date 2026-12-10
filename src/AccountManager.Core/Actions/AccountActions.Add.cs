@@ -35,20 +35,23 @@ public sealed partial class AccountActions
 
     /// <summary>Add a unique provider and key; never overwrite an existing provider.</summary>
     public async Task<AccountAddResult> CreateManagedApiProviderAsync(string providerId, string displayName,
-        string baseUrl, IReadOnlyList<string> modelIds, string key, bool useResponses = false, CancellationToken ct = default)
-        => await CreateManagedApiProviderAsync(providerId, displayName, baseUrl, modelIds, key, useResponses, false, ct).ConfigureAwait(false);
+        string baseUrl, IReadOnlyList<string> modelIds, string key, bool useResponses = false, CancellationToken ct = default,
+        IReadOnlySet<string>? visionModels = null, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits = null)
+        => await CreateManagedApiProviderAsync(providerId, displayName, baseUrl, modelIds, key, useResponses, false, ct, visionModels, queriedLimits).ConfigureAwait(false);
 
     /// <summary><paramref name="fast"/>: also write the Fast twins (<see cref="ApiFastTwins"/>) when the provider is the official OpenAI Responses endpoint.</summary>
     public async Task<AccountAddResult> CreateManagedApiProviderAsync(string providerId, string displayName,
-        string baseUrl, IReadOnlyList<string> modelIds, string key, bool useResponses, bool fast, CancellationToken ct = default)
+        string baseUrl, IReadOnlyList<string> modelIds, string key, bool useResponses, bool fast, CancellationToken ct = default,
+        IReadOnlySet<string>? visionModels = null, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits = null)
     {
         await _additionGate.WaitAsync(ct).ConfigureAwait(false);
-        try { return await CreateApiProviderCoreAsync(providerId, displayName, baseUrl, modelIds, key, useResponses, fast, ct).ConfigureAwait(false); }
+        try { return await CreateApiProviderCoreAsync(providerId, displayName, baseUrl, modelIds, key, useResponses, fast, ct, visionModels, queriedLimits).ConfigureAwait(false); }
         finally { _additionGate.Release(); }
     }
 
     private async Task<AccountAddResult> CreateApiProviderCoreAsync(string providerId, string displayName,
-        string baseUrl, IReadOnlyList<string> modelIds, string key, bool useResponses, bool fast, CancellationToken ct)
+        string baseUrl, IReadOnlyList<string> modelIds, string key, bool useResponses, bool fast, CancellationToken ct,
+        IReadOnlySet<string>? visionModels, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits)
     {
         _secrets.RegisterValue(key);
         var name = ApiProviderValidation.Name(displayName);
@@ -74,8 +77,7 @@ public sealed partial class AccountActions
         _log.Info("已生成加密备份（添加 API）：" + backup);
         ct.ThrowIfCancellationRequested();
 
-        var catalog = new JsonObject();
-        foreach (var model in models) { catalog[model] = ModelVariantBuilder.NewModelEntry(model, useResponses, url); }
+        var catalog = MergeModelCatalog(null, models, useResponses, url, visionModels, queriedLimits);
         var withTwins = ApiFastTwins.Apply(catalog, null, url, useResponses, fast ? FastTwinMode.Create : FastTwinMode.Remove);
         var fastNote = string.Empty;
         if (LocalOnly) { catalog = withTwins; }

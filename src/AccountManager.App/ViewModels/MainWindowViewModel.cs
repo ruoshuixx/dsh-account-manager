@@ -720,10 +720,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             DisplayName = row.Row.ProviderName,
             BaseUrl = string.IsNullOrEmpty(definition?.EditableBaseUrl) ? row.Row.BaseUrl : definition.EditableBaseUrl,
             Models = (row.Row.ModelIds.Count > 0 ? row.Row.ModelIds : row.Row.Models).Where(m => !twins.Contains(m, StringComparer.Ordinal)).ToList(),
+            VisionModels = definition?.VisionModels ?? System.Collections.Frozen.FrozenSet<string>.Empty,
             UseResponses = OpenAiApiProtocol.UsesResponses(definition?.Package),
             HasCredential = !string.IsNullOrWhiteSpace(row.Row.CredentialId),
             HasFast = twins.Count > 0,
             QueryModelsAsync = (url, key, recommended, ct) => _services.QueryModelsAsync(row.Row, url, key, recommended, ct),
+            ReadPlanGuideAsync = _services.ReadPlanGuideAsync,
         };
 
         IsBusy = true;
@@ -733,7 +735,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IRowActions
             var result = await _dialogs.ShowApiConfigAsync(input);
             if (result is null) { return; }
             StatusText = "正在保存供应商配置 …";
-            var save = await Task.Run(() => _services.SaveApiAsync(row.Row, result.DisplayName, result.BaseUrl, result.Models, result.NewKey, result.UseResponses, result.Fast)).ConfigureAwait(true);
+            var save = await Task.Run(() => _services.SaveApiAsync(row.Row, result.DisplayName, result.BaseUrl, result.Models, result.NewKey,
+                result.UseResponses, result.Fast, visionModels: result.VisionModels, queriedLimits: result.QueriedLimits)).ConfigureAwait(true);
             StatusText = save.Updated && save.Complete ? "已保存供应商配置。" : "保存结果需要检查。";
             if (!string.IsNullOrWhiteSpace(save.Warning)) { StatusText += " " + save.Warning; }
             if (!string.IsNullOrWhiteSpace(save.FastNote)) { StatusText += " " + save.FastNote; }

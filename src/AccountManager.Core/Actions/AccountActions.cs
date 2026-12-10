@@ -132,7 +132,8 @@ public sealed partial class AccountActions
     /// </summary>
     public async Task<ApiSaveResult> UpdateManagedApiProviderAsync(string credentialId, string providerId,
         string? displayName, string baseUrl, IReadOnlyList<string> modelIds, string? newKey, bool? useResponses,
-        ReferenceResolution? resolution, bool? fast, CancellationToken ct = default)
+        ReferenceResolution? resolution, bool? fast, CancellationToken ct = default,
+        IReadOnlySet<string>? visionModels = null, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits = null)
     {
         var credentialIdText = credentialId ?? string.Empty;
         var providerIdText = providerId ?? string.Empty;
@@ -190,7 +191,8 @@ public sealed partial class AccountActions
         var responses = OpenAiApiProtocol.UsesResponses(expectedPackage);
         var oldModels = GetValue(definition, "models");
         var twinMode = fast switch { true => FastTwinMode.Create, false => FastTwinMode.Remove, null => FastTwinMode.Keep };
-        var finalModels = ApiFastTwins.Apply(MergeModelCatalog(oldModels, modelMap, responses, baseUrlText), oldModels, baseUrlText, responses, twinMode);
+        var merged = MergeModelCatalog(oldModels, modelMap, responses, baseUrlText, visionModels, queriedLimits);
+        var finalModels = ApiFastTwins.Apply(merged, oldModels, baseUrlText, responses, twinMode);
         var finalKeys = ProviderKeys(finalModels);
 
         var removedModels = ProviderKeys(oldModels).Where(m => !finalKeys.Contains(m, StringComparer.Ordinal)).ToList();
@@ -208,7 +210,8 @@ public sealed partial class AccountActions
             fastNote = ensured.Note;
             if (!ensured.Usable)
             {
-                finalModels = ApiFastTwins.Apply(MergeModelCatalog(oldModels, modelMap, responses, baseUrlText), oldModels, baseUrlText, responses, ensured.KeepExisting ? FastTwinMode.Keep : FastTwinMode.Remove);
+                finalModels = ApiFastTwins.Apply(merged, oldModels, baseUrlText, responses,
+                    ensured.KeepExisting ? FastTwinMode.Keep : FastTwinMode.Remove);
                 finalKeys = ProviderKeys(finalModels);
             }
         }
@@ -483,23 +486,58 @@ public sealed partial class AccountActions
         return map;
     }
 
-    private static JsonObject MergeModelCatalog(JsonNode? oldModels, List<string> modelMap, bool useResponses, string? baseUrl)
+    private static JsonObject MergeModelCatalog(JsonNode? oldModels, List<string> modelMap, bool useResponses, string? baseUrl,
+        IReadOnlySet<string>? visionModels, IReadOnlyDictionary<string, ModelQueryProperties>? queriedLimits)
     {
         var result = new JsonObject();
         foreach (var modelId in modelMap)
         {
             var oldEntry = ProviderProperty(oldModels, modelId);
-            if (oldEntry is not null)
-            {
-                var kept = (JsonObject)oldEntry.DeepClone();
-                // Backfill tiers for a documented model that has none yet, so an existing
-                // Responses Ark plan provider gains them on re-save. Custom variants are kept.
-                ModelVariantBuilder.TryAddMissingVariants(kept, modelId, useResponses, baseUrl);
-                result[modelId] = kept;
-            }
-            else { result[modelId] = ModelVariantBuilder.NewModelEntry(modelId, useResponses, baseUrl); }
+            var entry = oldEntry is not null ? (JsonObject)oldEntry.DeepClone() : ModelVariantBuilder.NewModelEntry(modelId, useResponses, baseUrl);
+            // Backfill tiers/limits for a documented model that has none yet, so an existing
+            // Responses Ark plan provider gains them on re-save. Custom variants are kept.
+            if (oldEntry is not null) { ModelVariantBuilder.TryAddMissingVariants(entry, modelId, useResponses, baseUrl); }
+            // The dialog's ticks and the last query's limits win over the documented defaults.
+            if (visionModels is not null || queriedLimits is not null)
+                ApplyModelOptions(entry, visionModels?.Contains(modelId), queriedLimits?.GetValueOrDefault(modelId));
+            result[modelId] = entry;
         }
         return result;
+    }
+
+    private static void ApplyModelOptions(JsonObject entry, bool? vision, ModelQueryProperties? properties)
+    {
+        var contextWindow = properties?.ContextWindow;
+        var maxTokens = properties?.MaxTokens;
+        var extras = entry[ProviderViewMapper.ExtraKey] as JsonObject;
+        if (extras is null)
+        {
+            if (vision != true && contextWindow is null && maxTokens is null) { return; }
+            entry[ProviderViewMapper.ExtraKey] = extras = new JsonObject();
+        }
+
+        var input = extras["input"] as JsonArray;
+        if (vision == true)
+        {
+            if (input is null) { extras["input"] = new JsonArray("text", "image"); }
+            else
+            {
+                if (!input.Any(node => ModelVariantBuilder.IsInputModality(node, "text"))) { input.Add("text"); }
+                if (!input.Any(node => ModelVariantBuilder.IsInputModality(node, "image"))) { input.Add("image"); }
+            }
+        }
+        else if (vision == false && input is not null)
+        {
+            for (var i = input.Count - 1; i >= 0; i--)
+            {
+                if (!ModelVariantBuilder.IsInputModality(input[i], "image")) { continue; }
+                input.RemoveAt(i);
+                if (input.Count == 0) { input.Add("text"); }
+            }
+        }
+
+        if (contextWindow is int context) { extras["contextWindow"] = context; }
+        if (maxTokens is int output) { extras["maxTokens"] = output; }
     }
 
     private sealed record Snapshot(string Id, string Integration, bool Active, string Type, string MethodId,

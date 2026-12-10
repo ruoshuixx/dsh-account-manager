@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,6 +24,8 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
     private static readonly Regex ApiId = new(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z");
     private static readonly Regex EnvSlug = new("[^A-Z0-9]+");
     private static readonly Regex PlainKey = new(@"\A[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9_-]+\z");
+    private static readonly Regex PlainNumber = new(@"\A[+-]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9]+)?\z");
+    private static readonly Regex RadixInteger = new(@"\A[+-]?0(?:[0-7_]+|b[01_]+|x[0-9A-Fa-f_]+)\z");
     private readonly string _configPath = Path.Combine(home, "config.yaml");
     private readonly string _envPath = Path.Combine(home, ".env");
 
@@ -58,7 +62,7 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
 
             ids.Add(api.Id);
             var envName = KeyEnv(name);
-            var value = Definition(api);
+            var value = Definition(api, (existing as JsonObject)?["models"] as JsonObject);
             if (Field(existing, "api_key") == Reference(envName)) value["api_key"] = Reference(envName);
             wanted.Add((api, name, value, !JsonNode.DeepEquals(existing, value)));
         }
@@ -132,10 +136,27 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
         return (ids, true);
     }
 
-    private static JsonObject Definition(SharedApi api)
+    private static JsonObject Definition(SharedApi api, JsonObject? existingModels)
     {
         var models = new JsonObject();
-        foreach (var model in api.Models) models[model.Id] = new JsonObject();
+        foreach (var model in api.Models)
+        {
+            var options = (existingModels?[model.Id] as JsonObject)?.DeepClone().AsObject() ?? new JsonObject();
+            if (model.Limits is { } limits)
+            {
+                if (limits.TryGetPropertyValue("input", out var input))
+                {
+                    if (input is JsonArray modalities && modalities.Any(static item =>
+                            item is JsonValue v && v.TryGetValue<string>(out var modality) && modality == "image"))
+                        options["supports_vision"] = true;
+                    else
+                        options.Remove("supports_vision");
+                }
+                if (PositiveInt(limits["contextWindow"]) is { } length)
+                    options["context_length"] = length;
+            }
+            models[model.Id] = options;
+        }
         return new JsonObject
         {
             [OwnerField] = OwnerPrefix + api.Id,
@@ -145,6 +166,13 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
             ["default_model"] = api.Models[0].Id,
             ["models"] = models,
         };
+    }
+
+    private static int? PositiveInt(JsonNode? node)
+    {
+        if (node is not JsonValue value) return null;
+        if (value.TryGetValue<int>(out var i)) return i > 0 ? i : null;
+        return value.TryGetValue<long>(out var l) && l is > 0 and <= int.MaxValue ? (int)l : null;
     }
 
     private (string? Text, JsonObject Root) ReadConfigDocument()
@@ -201,15 +229,74 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
                     foreach (var child in seq.Children) items.Add(ConvertNode(child, depth + 1));
                     return items;
                 case YamlScalarNode scalar:
-                    return scalar.Tag == "tag:yaml.org,2002:null" ||
-                        scalar.Tag.IsEmpty && scalar.Style == ScalarStyle.Plain &&
-                        scalar.Value is null or "" or "~" or "null" or "Null" or "NULL"
-                        ? null : JsonValue.Create(scalar.Value);
+                    return ReadScalar(scalar);
                 default:
                     throw new DshException("Hermes 配置含未解析的 YAML 引用，未改动");
             }
         }
     }
+
+    private static JsonNode? ReadScalar(YamlScalarNode scalar)
+    {
+        var value = scalar.Value;
+        var implicitType = scalar.Tag.IsEmpty && scalar.Style == ScalarStyle.Plain;
+        if (scalar.Tag == "tag:yaml.org,2002:null" ||
+            implicitType && value is null or "" or "~" or "null" or "Null" or "NULL") return null;
+        if (value is null) return null;
+
+        // The representation model retains scalar spelling, not type. Keep quoted and explicitly
+        // string-tagged values as strings, while still round-tripping plain JSON/YAML scalars.
+        if (implicitType || scalar.Tag == "tag:yaml.org,2002:bool")
+        {
+            if (value is "true" or "True" or "TRUE" or "yes" or "Yes" or "YES" or "on" or "On" or "ON")
+                return JsonValue.Create(true);
+            if (value is "false" or "False" or "FALSE" or "no" or "No" or "NO" or "off" or "Off" or "OFF")
+                return JsonValue.Create(false);
+        }
+        var explicitFloat = scalar.Tag == "tag:yaml.org,2002:float";
+        if ((implicitType || scalar.Tag == "tag:yaml.org,2002:int") && RadixInteger.IsMatch(value))
+        {
+            var digits = value.AsSpan(value[0] is '+' or '-' ? 1 : 0);
+            var radix = digits[1] switch { 'b' => 2, 'x' => 16, _ => 8 };
+            var number = BigInteger.Zero;
+            foreach (var digit in digits[(radix == 8 ? 1 : 2)..])
+            {
+                if (digit == '_') continue;
+                var n = digit <= '9' ? digit - '0' : (digit | 32) - 'a' + 10;
+                number = number * radix + n;
+            }
+            return IntegerValue(value[0] == '-' ? -number : number);
+        }
+        if ((implicitType || explicitFloat || scalar.Tag == "tag:yaml.org,2002:int") && PlainNumber.IsMatch(value))
+        {
+            const NumberStyles integer = NumberStyles.AllowLeadingSign;
+            var number = value.Replace("_", "", StringComparison.Ordinal);
+            if (!explicitFloat)
+            {
+                var digits = number.AsSpan(number[0] is '+' or '-' ? 1 : 0);
+                if (int.TryParse(number, integer, CultureInfo.InvariantCulture, out var i))
+                    return digits.Length > 1 && digits[0] == '0' ? JsonValue.Create(value) : JsonValue.Create(i);
+                if (BigInteger.TryParse(number, integer, CultureInfo.InvariantCulture, out var big))
+                    return digits.Length > 1 && digits[0] == '0' ? JsonValue.Create(value) : IntegerValue(big);
+            }
+            if (double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d))
+            {
+                // Preserve the distinction between 1 and 1.0 when Hermes reads the JSON payload.
+                var text = d.ToString("R", CultureInfo.InvariantCulture);
+                if (!text.Contains('.'))
+                {
+                    var exponent = text.IndexOf('E');
+                    text = exponent < 0 ? text + ".0" : text.Insert(exponent, ".0");
+                }
+                return JsonNode.Parse(text);
+            }
+        }
+        return JsonValue.Create(value);
+    }
+
+    private static JsonNode IntegerValue(BigInteger number) => number >= int.MinValue && number <= int.MaxValue
+        ? JsonValue.Create((int)number)
+        : JsonNode.Parse(number.ToString(CultureInfo.InvariantCulture))!;
 
     private static string? ReadOptional(string path)
     {
