@@ -183,6 +183,27 @@ public sealed partial class OmpStore(BackupService backups, string? executable =
         if (expected.Any(x => !verified.Any(g => (string?)g["orgId"] == x.Org && (string?)g["refresh"] == x.Token))) throw new DshException("OMP 整批工作区回读不一致");
         return expected.Count;
     }
+
+    // OMP accepts a fixed, ascending effort ladder, not pi's thinkingLevelMap or arbitrary variant ids.
+    private static readonly string[] EffortOrder = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+    private static void ApplyThinking(JsonObject entry, JsonArray variants)
+    {
+        JsonArray? efforts = null;
+        foreach (var level in EffortOrder)
+        {
+            foreach (var variant in variants)
+            {
+                if (ProviderViewMapper.ReadString(variant?["body"]?["reasoning"], "effort") != level) continue;
+                (efforts ??= new JsonArray()).Add(JsonValue.Create(level));
+                break;
+            }
+        }
+        if (efforts is null) return;
+        entry["reasoning"] = true;
+        entry["thinking"] = new JsonObject { ["mode"] = "effort", ["efforts"] = efforts };
+    }
+
     public (IReadOnlyCollection<string>, bool) Sync(IReadOnlyList<SharedApi> apis, IReadOnlyCollection<string> previous)
     {
         if (apis.Count + previous.Count == 0 || Dir() is not { } dir) return (previous, false);
@@ -194,7 +215,21 @@ public sealed partial class OmpStore(BackupService backups, string? executable =
         foreach (var a in apis)
         {
             var id = "dsh-managed-" + a.Id; ids.Add(id); if (!previous.Contains(id) && (providers.ContainsKey(id) || For(rows, id).Any())) throw new DshException("OMP 已有同名供应商，未覆盖");
-            var desired = new JsonObject { ["auth"] = "oauth", ["baseUrl"] = a.BaseUrl, ["api"] = a.UsesResponses ? "openai-responses" : "openai-completions", ["models"] = new JsonArray(a.Models.Select(m => (JsonNode)new JsonObject { ["id"] = m.Id, ["name"] = ApiLabels.Model(m.Name, a.Name) }).ToArray()) };
+            var models = new JsonArray();
+            foreach (var model in a.Models)
+            {
+                var entry = new JsonObject { ["id"] = model.Id, ["name"] = ApiLabels.Model(model.Name, a.Name) };
+                SharedModelLimits.ApplyPiLimits(entry, model.Limits);
+                if (a.UsesResponses && model.Variants is { Count: > 0 } variants) ApplyThinking(entry, variants);
+                models.Add(entry);
+            }
+            var desired = new JsonObject
+            {
+                ["auth"] = "oauth",
+                ["baseUrl"] = a.BaseUrl,
+                ["api"] = a.UsesResponses ? PiApiSync.ResponsesApi : PiApiSync.ChatApi,
+                ["models"] = models,
+            };
             if (!JsonNode.DeepEquals(providers[id], desired)) { providers[id] = desired; changed = true; }
             if (!For(rows, id).Any(c => (string?)c["key"] == a.Key)) imports.Add(Entry(id, new JsonObject { ["type"] = "api_key", ["key"] = a.Key }));
         }

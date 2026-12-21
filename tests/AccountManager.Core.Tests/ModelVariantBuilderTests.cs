@@ -7,6 +7,83 @@ namespace AccountManager.Core.Tests;
 public class ModelVariantBuilderTests
 {
     private const string ArkUrl = "https://ark.cn-beijing.volces.com/api/coding/v3";
+
+    [Theory]
+    [InlineData("qwen4-max", 1_000_000, 131_072, true, "low,high,xhigh")]
+    [InlineData("qwen3.8-flash", 1_000_000, 131_072, true, "low,medium,xhigh")]
+    [InlineData("qwen3.7-max", 1_000_000, 131_072, false, "")]
+    [InlineData("qwen3.6-flash", 1_000_000, 65_536, true, "")]
+    [InlineData("deepseek-v4-pro", 1_000_000, 393_216, false, "high,max")]
+    [InlineData("deepseek-v4-pro-0813", 1_000_000, 393_216, false, "low,high,max")]
+    [InlineData("deepseek-v4.1-flash-1214", 1_000_000, 393_216, true, "")]
+    [InlineData("glm-5.3", 1_048_576, 131_072, false, "low,high,max")]
+    [InlineData("glm-5.4", 1_048_576, 131_072, true, "")]
+    public void AliPlanUsesExactModelCapabilities(string id, int window, int output, bool image, string efforts)
+    {
+        var entry = ModelVariantBuilder.NewModelEntry(id, true, AliTokenPlan.BaseUrl + "/");
+        var limits = entry[ProviderViewMapper.ExtraKey]!;
+        Assert.Equal(window, limits["contextWindow"]!.GetValue<int>());
+        Assert.Equal(output, limits["maxTokens"]!.GetValue<int>());
+        Assert.Equal(image, limits["input"]!.AsArray().Any(v => v!.GetValue<string>() == "image"));
+        Assert.Equal(image, ModelVariantBuilder.SupportsImagesByDefault(id, true, AliTokenPlan.BaseUrl));
+        if (efforts == "") { Assert.False(entry.ContainsKey("variants")); }
+        else { Assert.Equal(efforts.Split(','), entry["variants"]!.AsArray().Select(v => v!["body"]!["reasoning"]!["effort"]!.GetValue<string>())); }
+    }
+
+    [Fact]
+    public void AliPlanDoesNotGuessAutoLimitsOrCapabilitiesForUnlistedModels()
+    {
+        var auto = ModelVariantBuilder.NewModelEntry("auto", true, AliTokenPlan.BaseUrl);
+        Assert.Null(auto["variants"]);
+        Assert.Null(auto[ProviderViewMapper.ExtraKey]?["contextWindow"]);
+        Assert.Null(auto[ProviderViewMapper.ExtraKey]?["maxTokens"]);
+        Assert.False(ModelVariantBuilder.SupportsImagesByDefault("auto", true, AliTokenPlan.BaseUrl));
+        var unknown = ModelVariantBuilder.NewModelEntry("deepseek-v4-pro-new", true, AliTokenPlan.BaseUrl);
+        Assert.Null(unknown["variants"]);
+        Assert.Null(unknown[ProviderViewMapper.ExtraKey]);
+        Assert.Equal(new AccountManager.Core.Actions.ModelQueryProperties(null, null, true),
+            AliTokenPlan.Properties("deepseek-v4-pro-new", true));
+        Assert.False(AliTokenPlan.Properties("qwen4-max", false).Image);
+    }
+
+    [Fact]
+    public void AliChatPreservesExplicitOverridesWhenFillingMissingValues()
+    {
+        var entry = ModelVariantBuilder.NewModelEntry("qwen3.6-flash", false, AliTokenPlan.BaseUrl);
+        Assert.Equal(new[] { "low", "medium", "xhigh" }, entry["variants"]!.AsArray().Select(v => v!["id"]!.GetValue<string>()));
+        entry["variants"] = new JsonArray();
+        var limits = entry[ProviderViewMapper.ExtraKey]!.AsObject();
+        limits["input"] = new JsonArray("text");
+        limits["contextWindow"] = 128000;
+        limits.Remove("maxTokens");
+        Assert.True(ModelVariantBuilder.TryAddMissingVariants(entry, "qwen3.6-flash", false, AliTokenPlan.BaseUrl));
+        Assert.Equal(65536, limits["maxTokens"]!.GetValue<int>());
+        Assert.Equal(128000, limits["contextWindow"]!.GetValue<int>());
+        Assert.Single(limits["input"]!.AsArray());
+        Assert.Empty(entry["variants"]!.AsArray());
+        Assert.False(ModelVariantBuilder.TryAddMissingVariants(entry, "qwen3.6-flash", false, AliTokenPlan.BaseUrl));
+    }
+
+    [Theory]
+    [InlineData("https://TOKEN-PLAN.cn-beijing.maas.aliyuncs.com:443/compatible-mode/v1/", true)]
+    [InlineData("https://token-plan.cn-beijing.maas.aliyuncs.com.example.test/compatible-mode/v1", false)]
+    [InlineData("https://user@token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", false)]
+    [InlineData("https://token-plan.cn-beijing.maas.aliyuncs.com:8443/compatible-mode/v1", false)]
+    [InlineData("http://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", false)]
+    [InlineData("https://dashscope.aliyuncs.com/compatible-mode/v1", false)]
+    [InlineData("https://coding.dashscope.aliyuncs.com/v1", false)]
+    [InlineData(AliTokenPlan.BaseUrl + "/responses", false)]
+    [InlineData(AliTokenPlan.BaseUrl + "?test", false)]
+    [InlineData(AliTokenPlan.BaseUrl + "#fragment", false)]
+    [InlineData(null, false)]
+    public void AliDefaultsAreLimitedToTheOfficialPlanEndpoint(string? url, bool expected)
+    {
+        var entry = ModelVariantBuilder.NewModelEntry("qwen4-max", true, url);
+        Assert.Equal(expected, entry.ContainsKey("variants"));
+        Assert.Equal(expected, entry.ContainsKey(ProviderViewMapper.ExtraKey));
+        Assert.Equal(expected, ModelVariantBuilder.SupportsImagesByDefault("qwen4-max", true, url));
+    }
+
     [Theory]
     [InlineData("deepseek-v4-pro", "low,high")]
     [InlineData("deepseek-v4.1-flash", "low,high")]

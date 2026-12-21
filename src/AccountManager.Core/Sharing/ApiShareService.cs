@@ -17,6 +17,32 @@ public sealed record SharedApi(string Id, string Name, string BaseUrl, bool Uses
 /// </summary>
 public sealed record SharedModel(string Id, string Name, JsonArray? Variants, bool Fast = false, JsonObject? Limits = null);
 
+/// <summary>Project only the known model limits; other x-dsh fields are not client configuration.</summary>
+internal static class SharedModelLimits
+{
+    internal static JsonArray? Input(JsonObject limits)
+    {
+        if (limits["input"] is not JsonArray input) return null;
+        var text = false;
+        var image = false;
+        foreach (var item in input)
+        {
+            text |= ModelVariantBuilder.IsInputModality(item, "text");
+            image |= ModelVariantBuilder.IsInputModality(item, "image");
+        }
+        if (text) return image ? new JsonArray("text", "image") : new JsonArray("text");
+        return image ? new JsonArray("image") : null;
+    }
+
+    internal static void ApplyPiLimits(JsonObject entry, JsonObject? limits)
+    {
+        if (limits is null) return;
+        if (JsonNum.ToLong(limits["contextWindow"]) is > 0 and var window) entry["contextWindow"] = window;
+        if (JsonNum.ToLong(limits["maxTokens"]) is > 0 and var max) entry["maxTokens"] = max;
+        if (Input(limits) is { } input) entry["input"] = input;
+    }
+}
+
 /// <summary>
 /// Managed dsh API ids available to each program. Previous Codex ids also identify legacy per-API tables to remove.
 /// </summary>
@@ -92,6 +118,7 @@ public sealed class ApiShareService
                 if (node is not JsonObject view || !keys.TryGetValue(id, out var key)) { continue; }
                 var baseUrl = ProviderViewMapper.ReadString(view["settings"], "baseURL") ?? string.Empty;
                 var responses = OpenAiApiProtocol.UsesResponses(ProviderViewMapper.ReadString(view, "package"));
+                var tokenPlan = AliTokenPlan.Matches(baseUrl);
                 var twins = ApiFastTwins.FindTwins(view["models"], baseUrl, responses).ToHashSet(StringComparer.Ordinal);
                 var models = new List<SharedModel>();
                 if (view["models"] is JsonObject list)
@@ -109,6 +136,9 @@ public sealed class ApiShareService
                     foreach (var (modelId, model) in list)
                     {
                         if (twins.Contains(modelId) || aliases.Contains(modelId)) { continue; }
+                        // The backend returns fresh views. Enrich older entries for all targets without rewriting dsh.
+                        if (tokenPlan && model is JsonObject entryModel)
+                            ModelVariantBuilder.TryAddMissingVariants(entryModel, modelId, responses, baseUrl);
                         var variants = (model?["variants"] as JsonArray)?.OfType<JsonObject>()
                             .Where(v => ProviderViewMapper.ReadString(v["body"]?["reasoning"], "effort") is not null)
                             .Select(v => (JsonNode)v.DeepClone()).ToArray();
@@ -425,6 +455,20 @@ public sealed class ApiShareService
         foreach (var model in api.Models)
         {
             var entry = new JsonObject { ["name"] = model.Name };
+            if (model.Limits is { } limits)
+            {
+                if (SharedModelLimits.Input(limits) is { } input)
+                    entry["capabilities"] = new JsonObject { ["input"] = input };
+                var context = JsonNum.ToLong(limits["contextWindow"]);
+                var output = JsonNum.ToLong(limits["maxTokens"]);
+                if (context > 0 || output > 0)
+                {
+                    var limit = new JsonObject();
+                    if (context > 0) limit["context"] = context;
+                    if (output > 0) limit["output"] = output;
+                    entry["limit"] = limit;
+                }
+            }
             var variants = api.UsesResponses ? WithFastVariants(model) : null;
             if (variants is not null) { entry["variants"] = variants; }
             models[model.Id] = entry;

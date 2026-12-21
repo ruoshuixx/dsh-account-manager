@@ -302,6 +302,46 @@ public class OfficialModelListTests
         await Assert.ThrowsAsync<DshException>(() => new OfficialModelList(client).QueryAsync(endpoint, "test-key", true, default));
     }
 
+    [Fact]
+    public async Task AliUsesOnlyPublishedConversationTablesWithoutSendingTheKey()
+    {
+        const string page = """
+            <h2 id="支持的模型">支持的模型</h2>
+            <table><colgroup><col></colgroup><thead><tr><th>模型 ID（Model ID）</th><th>模型能力</th></tr></thead>
+            <tbody><tr><td><p>auto</p></td><td><p>推理模型、文本生成</p></td></tr>
+            <tr><td>qwen3.8-max</td><td>视觉理解、文本生成</td></tr>
+            <tr><td>qwen-image-3.0-pro</td><td>图片生成</td></tr>
+            <tr><td>decision-model</td><td>文本生成、视觉理解</td></tr></tbody></table>
+            <table><thead><tr><th>模型 ID（Model ID）</th><th>模型能力</th></tr></thead>
+            <tbody><tr><td>new-model</td><td>视觉理解、文本生成</td></tr>
+            <tr><td>auto</td><td>文本生成</td></tr></tbody></table>
+            <h2>其他</h2>
+            """;
+        using var client = new HttpClient(new Handler(request =>
+        {
+            AssertGuideRequest(request, "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview");
+            return new(HttpStatusCode.OK) { Content = new StringContent(page) };
+        }));
+        var list = new OfficialModelList(client);
+        var result = await list.QueryAsync(AliTokenPlan.BaseUrl + "/", "never-send", true, default);
+        Assert.Equal(new[] { "auto", "qwen3.8-max", "new-model" }, result.Models);
+        Assert.True(result.Properties!["new-model"].Image);
+        Assert.Contains("未验证", result.Source);
+        Assert.Null(await list.ReadPlanGuideAsync(AliTokenPlan.BaseUrl + "?redirect=1", default));
+    }
+
+    [Fact]
+    public async Task AliMalformedPageKeepsTheExistingList()
+    {
+        using var client = new HttpClient(new Handler(_ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<h2 id=\"支持的模型\"><thead><tbody></tbody><h2>其他</h2>"),
+        }));
+        var list = new OfficialModelList(client);
+        Assert.Null(await list.ReadPlanGuideAsync(AliTokenPlan.BaseUrl, default));
+        await Assert.ThrowsAsync<DshException>(() => list.QueryAsync(AliTokenPlan.BaseUrl, null, false, default));
+    }
+
     private static void AssertGuideRequest(HttpRequestMessage request, string? guideUrl)
     {
         Assert.Equal(guideUrl, request.RequestUri!.AbsoluteUri);

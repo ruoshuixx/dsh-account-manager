@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using AccountManager.Core.Dsh;
 using AccountManager.Core.Pi;
 using AccountManager.Core.Security;
+using AccountManager.Core.Sharing;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
@@ -183,6 +184,38 @@ public class OmpStoreTests
         """)]
     public void QuotesJsonForTheCmdShimWithoutExposingShellMetacharacters(string value, string expected)
         => Assert.Equal(expected, OmpStore.QuoteCmdShimJson(value));
+
+    [Fact]
+    public void TokenPlanModelsKeepTheirOwnInputAndTokenLimitsAcrossSyncs()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var cli = new FakeCli();
+        cli.Seed("export.json", """{"credentials":[{"provider":"dsh-managed-plan","credential":{"type":"api_key","key":"fake-key"}}]}""");
+        var api = new SharedApi("plan", "Token Plan", AliTokenPlan.BaseUrl, true,
+        [
+            new SharedModel("auto", "Auto", null, Limits: new JsonObject { ["input"] = new JsonArray("text") }),
+            new SharedModel("qwen4-max", "Qwen", ModelVariantBuilder.BuildEffortVariants(["high", "none", "low", "high"]), Limits: new JsonObject
+            {
+                ["input"] = new JsonArray("text", "image"), ["contextWindow"] = 1000000, ["maxTokens"] = 262144,
+            }),
+        ], "fake-key");
+
+        var (ids, _) = cli.Store.Sync([api], ["dsh-managed-plan"]);
+        var text = cli.Read("models.yml");
+        Assert.DoesNotContain(api.Key, text);
+        var provider = JsonNode.Parse(text)!["providers"]!["dsh-managed-plan"]!;
+        Assert.Equal("openai-responses", (string?)provider["api"]);
+        var models = provider["models"]!;
+        Assert.Equal("text", (string?)Assert.Single(models[0]!["input"]!.AsArray()));
+        Assert.Null(models[0]!["contextWindow"]);
+        Assert.Null(models[0]!["thinking"]);
+        Assert.True((bool)models[1]!["reasoning"]!);
+        Assert.Equal(new[] { "low", "high" }, models[1]!["thinking"]!["efforts"]!.AsArray().Select(n => (string?)n));
+        Assert.Equal("image", (string?)models[1]!["input"]![1]);
+        Assert.Equal(1000000, (int)models[1]!["contextWindow"]!);
+        Assert.Equal(262144, (int)models[1]!["maxTokens"]!);
+        Assert.False(cli.Store.Sync([api], ids).Item2);
+    }
 
     [Fact]
     public void PoolApiPresenceUsesTheModelListNotAnOrphanKey()

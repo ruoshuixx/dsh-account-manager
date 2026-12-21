@@ -73,11 +73,17 @@ public partial class ApiConfigDialog : Window
         var applied = ApiProviderTemplates.Apply(template, BaseUrlBox.Text, ModelsBox.Text, ResponsesRadio.IsChecked == true);
         NameBox.Text = applied.Name;
         BaseUrlBox.Text = applied.BaseUrl;
+        if (modelsWereEmpty && AliTokenPlan.Matches(applied.BaseUrl))
+        {
+            foreach (var id in template.Models)
+                if (ModelVariantBuilder.SupportsImagesByDefault(id, applied.UseResponses, applied.BaseUrl)) { _visionModels.Add(id); }
+        }
         ModelsBox.Text = applied.Models;
         ResponsesRadio.IsChecked = applied.UseResponses;
         ChatRadio.IsChecked = !applied.UseResponses;
         RefreshHints();
-        if (modelsWereEmpty && ModelVariantBuilder.IsArkPlanEndpoint(template.BaseUrl) && _input?.ReadPlanGuideAsync is { } readGuide)
+        if (modelsWereEmpty && OfficialModelList.HasPlanGuide(template.BaseUrl) &&
+            OfficialModelList.MatchBase(applied.BaseUrl)?.AbsoluteUri == template.BaseUrl && _input?.ReadPlanGuideAsync is { } readGuide)
         {
             _ = RefreshPlanModelsAsync(template, applied.Models, readGuide);
         }
@@ -91,7 +97,8 @@ public partial class ApiConfigDialog : Window
         try
         {
             var result = await readGuide(template.BaseUrl, query.Token);
-            if (result is not null && !query.IsCancellationRequested && Equals(NameBox.SelectedItem, template.Name) && ModelsBox.Text == fallback)
+            if (result is not null && !query.IsCancellationRequested && Equals(NameBox.SelectedItem, template.Name) &&
+                OfficialModelList.MatchBase(BaseUrlBox.Text)?.AbsoluteUri == template.BaseUrl && ModelsBox.Text == fallback)
             {
                 ApplyModelQueryResult(result);
             }
@@ -119,7 +126,8 @@ public partial class ApiConfigDialog : Window
         LatestGptBox.IsVisible = openAi || arkPlan;
         LatestGptBox.Content = arkPlan ? "仅推荐模型（火山限时优惠）" : "仅推荐模型（按 OpenAI 官方选型指南）";
         QueryButton.IsEnabled = _input?.QueryModelsAsync is not null && target is not null &&
-            (!string.IsNullOrWhiteSpace(KeyBox.Text) || (_input.HasCredential && OfficialModelList.MatchBase(_input.BaseUrl) == target));
+            (AliTokenPlan.Matches(target.AbsoluteUri) || !string.IsNullOrWhiteSpace(KeyBox.Text) ||
+             (_input.HasCredential && OfficialModelList.MatchBase(_input.BaseUrl) == target));
     }
 
     private void RebuildVisionModels()

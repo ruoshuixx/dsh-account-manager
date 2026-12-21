@@ -84,6 +84,33 @@ public class ApiShareTests
     // ---- sync -----------------------------------------------------------------
 
     [Fact]
+    public void OpenCodeDoesNotAssumeImageInputOrInventMissingLimitsForTokenPlan()
+    {
+        var api = new SharedApi(Responses, "Token Plan", AliTokenPlan.BaseUrl, true,
+        [
+            new SharedModel("auto", "Auto", null, Limits: new JsonObject
+            {
+                ["input"] = new JsonArray("text", "text", "unsupported"), ["maxTokens"] = 0, ["contextWindow"] = 128000,
+            }),
+            new SharedModel("qwen4-max", "Qwen", null, Limits: new JsonObject
+            {
+                ["input"] = new JsonArray("text", "image"), ["maxTokens"] = 262144,
+            }),
+        ], "fake-key");
+
+        var provider = ApiShareService.OpenCodeProvider(api);
+        var models = provider["models"]!;
+        var auto = models["auto"]!;
+        Assert.Equal("text", (string?)Assert.Single(auto["capabilities"]!["input"]!.AsArray()));
+        Assert.Equal(128000L, (long)auto["limit"]!["context"]!);
+        Assert.Null(auto["limit"]!["output"]);
+        var qwen = models["qwen4-max"]!;
+        Assert.Equal("image", (string?)qwen["capabilities"]!["input"]![1]);
+        Assert.Equal(262144L, (long)qwen["limit"]!["output"]!);
+        Assert.Null(qwen["limit"]!["context"]);
+    }
+
+    [Fact]
     public async Task EveryApiGoesToOpenCodeAndOnlyResponsesOnesGoToCodex()
     {
         using var f = await SetupAsync();

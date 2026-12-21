@@ -90,7 +90,8 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
     public string RecommendedFilterLabel => IsArkPlan
         ? "仅推荐模型（火山限时优惠）"
         : "仅推荐模型（按 OpenAI 官方选型指南）";
-    public bool CanQueryModels => CanSaveApi && OfficialModelList.MatchBase(BaseUrl) is not null && !string.IsNullOrWhiteSpace(ApiKey);
+    public bool CanQueryModels => CanSaveApi && OfficialModelList.MatchBase(BaseUrl) is not null &&
+        (AliTokenPlan.Matches(BaseUrl) || !string.IsNullOrWhiteSpace(ApiKey));
     public bool HasAuthorizationUrl => !string.IsNullOrEmpty(AuthorizationUrl);
     public bool IsOAuthTab => SelectedTabIndex == 0;
     public bool IsApiTab => SelectedTabIndex == 1;
@@ -175,7 +176,7 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
         BaseUrl = applied.BaseUrl;
         ModelsText = applied.Models;
         UseResponses = applied.UseResponses;
-        if (modelsWereEmpty && ModelVariantBuilder.IsArkPlanEndpoint(template.BaseUrl))
+        if (modelsWereEmpty && OfficialModelList.HasPlanGuide(template.BaseUrl) && OfficialModelList.MatchBase(BaseUrl)?.AbsoluteUri == template.BaseUrl)
         {
             _ = RefreshPlanModelsAsync(value, template.BaseUrl, applied.Models);
         }
@@ -188,7 +189,8 @@ public sealed partial class AddAccountViewModel : ObservableObject, IAsyncDispos
         try
         {
             var result = await _services.ReadPlanGuideAsync(baseUrl, query.Token);
-            if (result is not null && !query.IsCancellationRequested && SelectedTemplate == selection && ModelsText == fallback)
+            if (result is not null && !query.IsCancellationRequested && SelectedTemplate == selection &&
+                OfficialModelList.MatchBase(BaseUrl)?.AbsoluteUri == baseUrl && ModelsText == fallback)
             {
                 ApplyModelQueryResult(result);
             }

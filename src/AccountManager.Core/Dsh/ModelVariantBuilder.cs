@@ -3,12 +3,9 @@ using System.Text.Json.Nodes;
 namespace AccountManager.Core.Dsh;
 
 /// <summary>
-/// Builds model catalog entries and, for the Responses protocol, synthesises <c>variants</c>
-/// (reasoning tiers) only on two official endpoints: the Ark Coding/Agent Plan URLs for newly introduced models supporting
-/// <c>reasoning.effort</c> (<see cref="ModelReasoningCatalog"/>), and the official OpenAI API for the GPT-6 family
-/// (<see cref="OpenAiEfforts"/>). In the provider view a variant is <c>{ id, body.reasoning.effort }</c>; the dsh
-/// storage form is the model's <c>reasoningEfforts</c> map (level to wire value). Existing entries are never modified and unknown models are never
-/// guessed, so a model whose request body the endpoint would reject still gets only a name.
+/// Fills missing limits and reasoning tiers only for documented model/endpoint combinations.
+/// In the provider view a variant is <c>{ id, body.reasoning.effort }</c>; the dsh storage
+/// form is the model's <c>reasoningEfforts</c> map (level to wire value).
 /// </summary>
 public static class ModelVariantBuilder
 {
@@ -27,12 +24,21 @@ public static class ModelVariantBuilder
     }
 
     /// <summary>
-    /// Adds variants in place only when the entry has none and the model is documented for the
-    /// Responses protocol (Ark plan endpoints), or belongs to the GPT-6 family on the official OpenAI endpoint.
-    /// Returns whether the entry changed.
+    /// Preserves explicit limits and variants, and returns whether the entry changed.
     /// </summary>
     public static bool TryAddMissingVariants(JsonObject entry, string modelId, bool useResponses, string? baseUrl)
     {
+        if (AliTokenPlan.Matches(baseUrl))
+        {
+            if (AliTokenPlan.Defaults(modelId) is not { } defaults) { return false; }
+            var changed = FillLimits(entry, defaults.ContextWindow, defaults.MaxTokens, defaults.Image == true);
+            if (entry.ContainsKey("variants")) { return changed; }
+            var efforts = AliTokenPlan.Efforts(modelId, useResponses);
+            if (efforts.Count == 0) { return changed; }
+            entry["variants"] = BuildEffortVariants(efforts);
+            return true;
+        }
+
         var limitsAdded = useResponses && TryAddMissingOpenAiLimits(entry, modelId, baseUrl);
         limitsAdded |= TryAddMissingDeepSeekLimits(entry, modelId, baseUrl);
         if (entry.ContainsKey("variants")) { return limitsAdded; }
@@ -147,12 +153,13 @@ public static class ModelVariantBuilder
         => IsDeepSeekOfficialEndpoint(baseUrl) ? DeepSeekModelOf(modelId) : null;
 
     public static bool SupportsImagesByDefault(string modelId, bool useResponses, string? baseUrl)
-        => (useResponses && HasOpenAiLimits(modelId, baseUrl)) || OfficialDeepSeekModel(modelId, baseUrl) is { Image: true };
+        => (useResponses && HasOpenAiLimits(modelId, baseUrl)) || OfficialDeepSeekModel(modelId, baseUrl) is { Image: true }
+            || (AliTokenPlan.Matches(baseUrl) && AliTokenPlan.Defaults(modelId)?.Image == true);
 
     internal static bool IsInputModality(JsonNode? node, string modality)
         => node is JsonValue value && value.TryGetValue<string>(out var text) && text == modality;
 
-    private static bool FillLimits(JsonObject entry, int contextWindow, int maxTokens, bool image)
+    private static bool FillLimits(JsonObject entry, int? contextWindow, int? maxTokens, bool image)
     {
         var extras = entry[ProviderViewMapper.ExtraKey] as JsonObject;
         if (extras is null)
@@ -163,8 +170,8 @@ public static class ModelVariantBuilder
         }
 
         var changed = false;
-        if (!extras.ContainsKey("contextWindow")) { extras["contextWindow"] = contextWindow; changed = true; }
-        if (!extras.ContainsKey("maxTokens")) { extras["maxTokens"] = maxTokens; changed = true; }
+        if (contextWindow is int window && !extras.ContainsKey("contextWindow")) { extras["contextWindow"] = window; changed = true; }
+        if (maxTokens is int output && !extras.ContainsKey("maxTokens")) { extras["maxTokens"] = output; changed = true; }
         if (!extras.ContainsKey("input")) { extras["input"] = image ? new JsonArray("text", "image") : new JsonArray("text"); changed = true; }
         return changed;
     }

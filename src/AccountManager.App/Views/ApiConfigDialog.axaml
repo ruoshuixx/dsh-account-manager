@@ -36,7 +36,7 @@
         </WrapPanel>
         <CheckBox x:Name="LatestGptBox" Content="仅推荐模型（按 OpenAI 官方选型指南）" IsVisible="False" IsChecked="True" />
         <Button x:Name="QueryButton" Classes="toolbar" Content="查询官方模型并替换列表" Click="OnQuery" HorizontalAlignment="Left"
-                ToolTip.Tip="按当前密钥查询；成功后替换编辑框中的模型，点击保存才写入。" />
+                ToolTip.Tip="查询成功后替换编辑框中的模型，点击保存才写入。阿里 Token Plan 只读取公开名单，不验证密钥。" />
         <TextBlock x:Name="QueryStatus" Classes="subtitle" TextWrapping="Wrap" />
 
         <TextBlock x:Name="AutoConfigText" Classes="subtitle" TextWrapping="Wrap" />

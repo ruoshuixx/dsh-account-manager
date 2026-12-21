@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using AccountManager.Core.Dsh;
 
 namespace AccountManager.Core.Actions;
 
@@ -8,6 +10,7 @@ internal static class PublishedModelGuides
     internal const string CodingUrl = "https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-plan-overview.md";
     internal const string AgentUrl = "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview.md";
     internal const string OpenAiUrl = "https://developers.openai.com/api/docs/guides/model-selection.md";
+    internal const string AliUrl = "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview";
 
     private static readonly Regex PlanModelId = new(@"\A[a-zA-Z][a-zA-Z0-9]*(?:-[a-zA-Z0-9.]+)+\z");
 
@@ -16,6 +19,42 @@ internal static class PublishedModelGuides
     internal static IReadOnlyList<PlanModel> CodingModels(string markdown) => PlanModels(markdown, agent: false);
 
     internal static IReadOnlyList<PlanModel> AgentModels(string markdown) => PlanModels(markdown, agent: true);
+
+    internal static IReadOnlyList<PlanModel> AliModels(string html)
+    {
+        // The page also embeds a JSON-escaped copy. Read only the rendered section, whose
+        // table heads and bodies are XML-compatible (the preceding HTML <col> tags aren't).
+        var start = html.IndexOf("<h2 id=\"支持的模型\">", StringComparison.Ordinal);
+        if (start < 0) { return []; }
+        var end = html.IndexOf("<h2", start + 1, StringComparison.Ordinal);
+        if (end < 0) { return []; }
+        var rows = new List<PlanModel>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        while ((start = html.IndexOf("<thead", start, end - start, StringComparison.Ordinal)) >= 0)
+        {
+            var close = html.IndexOf("</tbody>", start, end - start, StringComparison.Ordinal);
+            if (close < 0) { return []; }
+            close += "</tbody>".Length;
+            XElement table;
+            try { table = XElement.Parse("<table>" + html[start..close] + "</table>"); }
+            catch (System.Xml.XmlException) { return []; }
+            start = close;
+            var headers = table.Descendants("th").Select(cell => cell.Value.Trim());
+            if (!headers.SequenceEqual(["模型 ID（Model ID）", "模型能力"])) { continue; }
+            foreach (var row in table.Elements("tbody").Elements("tr"))
+            {
+                var cells = row.Elements("td").ToArray();
+                if (cells.Length != 2) { continue; }
+                var id = cells[0].Value.Trim();
+                var ability = cells[1].Element("p")?.Value ?? cells[1].Value;
+                // decision-model is served on /systemone, not the conversation API.
+                if (id == "decision-model" || (id != "auto" && !Regex.IsMatch(id, @"\A[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+\z")) ||
+                    !ability.Contains("文本生成") || !seen.Add(id)) { continue; }
+                rows.Add(new(id, AliTokenPlan.Properties(id, ability.Contains("视觉理解")), false));
+            }
+        }
+        return rows;
+    }
 
     private static IReadOnlyList<PlanModel> PlanModels(string markdown, bool agent)
     {

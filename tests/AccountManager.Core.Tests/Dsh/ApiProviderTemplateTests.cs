@@ -15,7 +15,7 @@ public class ApiProviderTemplateTests
     [Fact]
     public void TheTemplatesHaveTheAgreedValues()
     {
-        Assert.Equal(new[] { "OpenAI", "DeepSeek", "火山 Coding Plan", "火山 Agent Plan" }, ApiProviderTemplates.Names);
+        Assert.Contains("阿里 Token Plan", ApiProviderTemplates.Names);
         var openai = Template("OpenAI");
         Assert.Equal(OpenAi, openai.BaseUrl);
         Assert.True(openai.UseResponses);

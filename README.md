@@ -28,7 +28,8 @@
   - **共用账号的风险**：同一个 refresh token 被多个客户端同时用，一个客户端刷新后，其他客户端可能收到 `refresh_token_reused`。手动切换到另一个受支持的客户端正在使用的账号时会提示。
   - 切号前会吸收受支持客户端中较新的令牌。账号列表的「当前」标记随目标变化；OMP 由自己调度，不显示单一当前账号。
 - **管理 API 供应商**：从「＋ 添加」新增供应商，点行内编辑按钮修改名称、地址、模型、协议和密钥。
-  - **模板**：添加 / 编辑窗口的“供应商名称”是可编辑下拉框，内置 OpenAI、火山 Coding Plan、火山 Agent Plan 三个模板；选中模板时只填空着的 URL 和模型（已填的不动），协议只在 URL 被填入时跟着模板走，API Key 不动；仍可输入自定义名称。
+  - **模板**：添加 / 编辑窗口的“供应商名称”可选 OpenAI、DeepSeek、火山 Coding Plan、火山 Agent Plan、阿里 Token Plan，也可自定义。选中模板只填空着的 URL 和模型，协议只在 URL 被填入时跟着模板走，API Key 不动。
+  - **阿里 Token Plan**：个人版（含 Essential）选择此模板，填入百炼个人版专属 Key。默认使用北京区套餐地址和 Responses 协议，`auto` 自动选模。选模板和点击「查询官方模型」均匿名读取[个人版官方名单](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview)，只列对话模型，不验证密钥；读取失败时保留内置或已填列表。不适用于旧 Coding Plan 或按量付费 Key。
   - **查询官方模型**：按当前 Key 从 OpenAI 或火山方舟北京区的 `<baseURL>/models` 查询模型；套餐之间不混用列表。保存前可删去不需要的 ID。
   查询 OpenAI 的推荐模型时，实时读取官方选型指南并与 Key 的可见 ID 取交集；指南不可读或无匹配时按可见的通用 GPT 版本及各系列最新版筛选。取消“仅推荐模型”可查询全部。Coding Plan 遇到 404、405 或空列表时，匿名读取官方[支持的模型](https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-plan-overview#supported-models)表，标明文档来源，不视为账号权限证明。
   - **思考程度**：Responses 协议下，火山方舟 Coding / Agent Plan 按方舟文档给支持的模型配置档位；OpenAI 官方 API（`https://api.openai.com/v1`）的 GPT-6 系列（`gpt-6`、`gpt-6.1-sol` 等）配置 low / medium / high / xhigh / max。只补没有档位的模型，已有的不覆盖。

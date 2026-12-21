@@ -208,7 +208,8 @@ public sealed partial class AppServices : IAddAccountServices
 
     public async Task<ModelQueryResult> QueryModelsAsync(AccountRow row, string url, string key, bool recommended, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(key)) { return await QueryModelsAsync(url, key, recommended, ct).ConfigureAwait(false); }
+        if (AliTokenPlan.Matches(url) || !string.IsNullOrWhiteSpace(key))
+            return await QueryModelsAsync(url, key, recommended, ct).ConfigureAwait(false);
         var target = OfficialModelList.MatchBase(url);
         if (target is null || target != OfficialModelList.MatchBase(row.Definition?.EditableBaseUrl ?? row.BaseUrl) || string.IsNullOrEmpty(row.CredentialId))
             throw new DshException("请为当前官方地址填写 API Key 后再查询。");

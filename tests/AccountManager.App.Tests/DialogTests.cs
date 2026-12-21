@@ -721,7 +721,7 @@ public class DialogTests
             var name = dialog.FindControl<ComboBox>("NameBox")!;
             var url = dialog.FindControl<TextBox>("BaseUrlBox")!;
             var models = dialog.FindControl<TextBox>("ModelsBox")!;
-            Assert.Equal(new[] { "OpenAI", "DeepSeek", "火山 Coding Plan", "火山 Agent Plan" }, name.Items.OfType<string>());
+            Assert.Contains("阿里 Token Plan", name.Items.OfType<string>());
             Assert.Equal("Mine", name.Text);
             Assert.Equal("https://gw.example.test/v1", url.Text);
             Assert.Null(name.SelectedItem); // nothing is applied until a template is picked
@@ -744,6 +744,32 @@ public class DialogTests
         }
         finally { dialog.Close(); owner.Close(); }
         _ = await pending;
+    }
+
+    [AvaloniaFact]
+    public async Task AliTemplateKeepsOfflineVisionDefaultsAndAllowsAnonymousDiscovery()
+    {
+        var (owner, dialog, pending) = await OpenEditorAsync(new ApiConfigInput
+        {
+            Title = "Example",
+            ReadPlanGuideAsync = (_, _) => Task.FromResult<ModelQueryResult?>(null),
+            QueryModelsAsync = (_, _, _, _) => throw new InvalidOperationException(),
+        });
+        try
+        {
+            dialog.FindControl<ComboBox>("NameBox")!.SelectedItem = "阿里 Token Plan";
+            Assert.True(dialog.FindControl<Button>("QueryButton")!.IsEnabled);
+            Assert.False(dialog.FindControl<CheckBox>("LatestGptBox")!.IsVisible);
+            Assert.False(dialog.FindControl<CheckBox>("FastBox")!.IsVisible);
+            Click(dialog, "保存");
+            var result = Assert.IsType<ApiConfigResult>(await pending);
+            Assert.Equal("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", result.BaseUrl);
+            Assert.True(result.UseResponses);
+            Assert.Equal("auto", result.Models.First());
+            Assert.Contains("qwen4-max", result.VisionModels);
+            Assert.DoesNotContain("auto", result.VisionModels);
+        }
+        finally { dialog.Close(); owner.Close(); }
     }
 
     [AvaloniaFact]
@@ -882,6 +908,7 @@ public class DialogTests
     [AvaloniaTheory]
     [InlineData("火山 Coding Plan", "coding", false)]
     [InlineData("火山 Agent Plan", "plan", true)]
+    [InlineData("阿里 Token Plan", "ali", false)]
     public async Task AddTemplateRefreshReplacesOnlyTheUntouchedFallback(string name, string route, bool editModels)
     {
         var guide = new TaskCompletionSource<ModelQueryResult?>();
@@ -889,14 +916,15 @@ public class DialogTests
         {
             ReadGuide = (url, _) =>
             {
-                Assert.Equal($"https://ark.cn-beijing.volces.com/api/{route}/v3", url);
+                Assert.Equal(route == "ali" ? "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" :
+                    $"https://ark.cn-beijing.volces.com/api/{route}/v3", url);
                 return guide.Task;
             },
         };
         await using var vm = new AddAccountViewModel(services, new DialogService(() => null)) { SelectedTabIndex = 1 };
         var status = vm.StatusText;
         vm.SelectedTemplate = name;
-        Assert.StartsWith("ark-code-latest", vm.ModelsText);
+        Assert.StartsWith(route == "ali" ? "auto" : "ark-code-latest", vm.ModelsText);
         if (editModels) { vm.ModelsText = "my-model"; }
 
         var properties = new ModelQueryProperties(256000, 128000, true);

@@ -10,6 +10,7 @@ public sealed class OfficialModelList
     private static readonly Uri[] Bases = Array.ConvertAll(new[]
     {
         "https://api.openai.com/v1",
+        AliTokenPlan.BaseUrl,
         "https://ark.cn-beijing.volces.com/api/v3",
         "https://ark.cn-beijing.volces.com/api/coding/v3",
         "https://ark.cn-beijing.volces.com/api/plan/v3",
@@ -21,6 +22,9 @@ public sealed class OfficialModelList
         "Coding Plan 需用 Coding Plan 专属 Key");
     private static readonly PlanGuide AgentGuide = new(PublishedModelGuides.AgentUrl, "火山 Agent Plan 官方文档", PublishedModelGuides.AgentModels,
         "Agent Plan 需用 Agent Plan 专属 Key，Coding Plan Key 不能用");
+
+    private static readonly PlanGuide AliGuide = new(PublishedModelGuides.AliUrl, "阿里 Token Plan 个人版官方文档",
+        PublishedModelGuides.AliModels, "Token Plan 需用专属 Key");
 
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, Proxy = Net.SystemProxy.Instance })
     {
@@ -38,7 +42,9 @@ public sealed class OfficialModelList
             text[b.GetLeftPart(UriPartial.Authority).Length..] == b.AbsolutePath);
     }
 
-    /// <summary>Reads the selected Ark plan's published text models without querying an account.</summary>
+    public static bool HasPlanGuide(string? baseUrl) => MatchPlan(MatchBase(baseUrl)) is not null;
+
+    /// <summary>Reads the selected plan's published text models without querying an account.</summary>
     public async Task<ModelQueryResult?> ReadPlanGuideAsync(string? baseUrl, CancellationToken ct)
     {
         if (MatchPlan(MatchBase(baseUrl)) is not { } plan) { return null; }
@@ -55,13 +61,20 @@ public sealed class OfficialModelList
     {
         "/api/coding/v3" => CodingGuide,
         "/api/plan/v3" => AgentGuide,
+        "/compatible-mode/v1" => AliGuide,
         _ => null,
     };
 
     public async Task<ModelQueryResult> QueryAsync(string? url, string? key, bool recommended, CancellationToken ct)
     {
-        var endpoint = MatchBase(url) ?? throw new DshException("仅支持 OpenAI 或火山方舟北京区的官方基础地址。");
+        var endpoint = MatchBase(url) ?? throw new DshException("仅支持 OpenAI、火山方舟北京区或阿里 Token Plan 的官方基础地址。");
         var plan = MatchPlan(endpoint);
+        if (plan == AliGuide)
+        {
+            var result = await ReadPlanGuideAsync(url, ct).ConfigureAwait(false)
+                ?? throw new DshException("无法读取阿里 Token Plan 个人版官方模型表，已保留原列表。");
+            return result with { Source = result.Source + "（未验证密钥）" };
+        }
         key = ApiProviderValidation.Key(key, required: true);
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint.AbsoluteUri + "/models");
         try

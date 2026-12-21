@@ -115,17 +115,7 @@ public sealed class PiApiSync
                 entry["thinkingLevelMap"] = levels;
             }
 
-            if (KnownLimits(model, api.BaseUrl) is { } limits)
-            {
-                if (JsonNum.ToLong(limits["contextWindow"]) is > 0 and var window) { entry["contextWindow"] = window; }
-                if (JsonNum.ToLong(limits["maxTokens"]) is > 0 and var max) { entry["maxTokens"] = max; }
-                if (limits["input"] is JsonArray input)
-                {
-                    var kinds = input.Select(n => n?.GetValueKind() == JsonValueKind.String ? n.GetValue<string>() : null)
-                        .Where(k => k is "text" or "image").Distinct().ToArray();
-                    if (kinds.Length > 0) { entry["input"] = new JsonArray(kinds.Select(k => (JsonNode)k!).ToArray()); }
-                }
-            }
+            SharedModelLimits.ApplyPiLimits(entry, KnownLimits(model, api.BaseUrl));
 
             models.Add(entry);
         }
