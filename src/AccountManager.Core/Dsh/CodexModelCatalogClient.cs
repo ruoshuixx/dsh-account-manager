@@ -89,7 +89,7 @@ public class CodexModelCatalogClient
     public const string Endpoint = "https://chatgpt.com/backend-api/codex/models";
 
     /// <summary>The Codex client version the endpoint expects in <c>client_version</c> (it gates models by their minimal client version).</summary>
-    public const string ClientVersion = "0.159.0";
+    public const string ClientVersion = "0.177.4";
 
     /// <summary>The <c>originator</c> header dsh's own Codex traffic uses.</summary>
     public const string Originator = "pi";
@@ -151,6 +151,7 @@ public class CodexModelCatalogClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return CodexModelListResult.Failure("请求超时"); }
         catch (HttpRequestException) { return CodexModelListResult.Failure("网络不可达"); }
+        catch (IOException) { return CodexModelListResult.Failure("响应读取失败"); }
     }
 
     private static string Describe(int status) => status switch

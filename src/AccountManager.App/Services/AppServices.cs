@@ -68,6 +68,7 @@ public sealed partial class AppServices : IAddAccountServices
             _openCodeVersion, new AccountManager.Core.Pi.PiApiSync(Pi, Backups, Log), omp);
         _testHermesHome = appDataDirectory is null ? null : Path.Combine(appDataDirectory, "hermes");
         _hermesExecutable = hermesExecutable;
+        _hermesModels = new HermesModelCatalog(Vault.Directory, hermesExecutable, appDataDirectory is null || hermesExecutable is not null);
         Targets = new SwitchTargets(Backend, Vault, CodexCli, OpenCodeAccounts, Secrets, Log, () => Settings.SwitchTarget, CodexApi, Pi, omp, ResolveHermesStore);
         Backend.TargetRefresher = Targets.RefreshIfCurrentAsync;
         _providerRestore = new ReferenceService(Backend, null, Backups, Secrets, Log);

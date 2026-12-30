@@ -46,15 +46,17 @@ public sealed class PoolViewModelTests
         var draft = new PoolDraft(Snapshot(A, B, C), [A, B, C, D]);
         draft.Leave(A);
         draft.Join(D, "new-vault-id");
+        var added = draft.ToWrite().Rotation!.Accounts.Single(p => p.OrgId == D.OrgId);
+        Assert.Equal(10, added.ReservePct);
+        Assert.Equal(90, added.ReclaimAbovePct);
         draft.Move(C, 0);
         Assert.Equal("", draft.SetRule(D, "20", "60"));
-        draft.DefaultText = "12";
         draft.PolicyIndex = 2;
-        Assert.Equal(5, draft.PendingCount); // two memberships, one order, two global settings
+        Assert.Equal(4, draft.PendingCount); // two memberships, one order, one policy
         var changes = draft.ToWrite();
         Assert.Equal(new PoolAddition(D, "new-vault-id"), Assert.Single(changes.Added));
         Assert.Equal(A, Assert.Single(changes.Removed));
-        Assert.Equal(12, changes.Rotation!.DefaultReservePct);
+        Assert.Equal(10, changes.Rotation!.DefaultReservePct);
         Assert.Equal("fail-closed", changes.Rotation.ReservePolicy);
         Assert.Equal(new OmpAccountPolicy[] {
             new(C.Email, C.OrgId, 300, null, null), new(B.Email, B.OrgId, 200, null, null),
@@ -70,11 +72,9 @@ public sealed class PoolViewModelTests
         draft.Move(D, 0);
         Assert.Equal(2, draft.PendingCount);
         draft.Leave(D);
-        draft.DefaultText = "00";
         draft.PolicyIndex = 1;
         draft.SetRule(C, "2", "15");
-        Assert.Equal(3, draft.PendingCount);
-        draft.DefaultText = "10";
+        Assert.Equal(2, draft.PendingCount);
         draft.PolicyIndex = 0;
         draft.SetRule(C, "", "");
         draft.Leave(C);
@@ -103,16 +103,13 @@ public sealed class PoolViewModelTests
     }
 
     [Fact]
-    public void ChangingTheDefaultRevalidatesInheritedReclaimButNotExplicitReserve()
+    public void InheritedReserveUsesTheOmpSettingUnlessOverriddenPerAccount()
     {
-        var draft = new PoolDraft(Snapshot(C), [C]);
-        Assert.Empty(draft.SetRule(C, "", "30"));
-        draft.DefaultText = "30";
-        Assert.Contains("30%", draft.ValidationError);
+        var draft = new PoolDraft(Snapshot(C) with { Rotation = new OmpRotation([], 30, "confirm") }, [C]);
+        Assert.Contains("30%", draft.SetRule(C, "", "30"));
         Assert.Empty(draft.SetRule(C, "0", "30"));
         Assert.Empty(draft.ValidationError);
-        draft.DefaultText = "";
-        Assert.NotEmpty(draft.ValidationError);
+        Assert.Equal(30, draft.ToWrite().Rotation!.DefaultReservePct);
     }
 
     [AvaloniaFact]
@@ -175,6 +172,7 @@ public sealed class PoolViewModelTests
             await vm.LoadPoolAsync(); // Ordinary reload must not discard an in-progress edit.
             Assert.Equal(new[] { C.OrgId, B.OrgId, D.OrgId, "" }, vm.Accounts.Select(r => r.Row.AccountId));
             Assert.Equal("留12% 回44%", vm.Accounts[0].PoolRuleText);
+            Assert.Equal("留10% 回90%", vm.Accounts[2].PoolRuleText);
             Assert.True(vm.Accounts[3].IsApiWritten);
             Assert.Equal("已写入 OMP，点击重新同步", vm.Accounts[3].WriteApiTip);
             Assert.Equal(3, vm.PendingPoolCount);
@@ -264,7 +262,9 @@ public sealed class PoolViewModelTests
               auth:import) cat > auth.json ;;
               config:path) pwd ;;
               config:get) printf '{"value":%s}' "$(cat "$3")" ;;
-              config:set) printf '%s' "${5:-$4}" > "$3"; printf '%s\n' "$3" >> writes ;;
+              config:set)
+                if [ "$3" = retry.usageReservePolicy ]; then printf '"%s"' "$4" > "$3"; else printf '%s' "${5:-$4}" > "$3"; fi
+                printf '%s\n' "$3" >> writes ;;
               *) exit 2 ;;
             esac
             """);
@@ -288,7 +288,7 @@ public sealed class PoolViewModelTests
             var id = Core.Actions.AccountActions.NewApiProviderId();
             await services.CreateApiProviderAsync(id, "本地 API", "https://api.example.test/v1", ["m"], "fake-key", true, false);
             await vm.ReloadAccountsCommand.ExecuteAsync(null);
-            vm.DefaultReserveText = "22";
+            vm.ReservePolicyIndex = 1;
             var row = Assert.Single(vm.Accounts);
             Assert.True(row.ShowWriteApi && row.CanWriteApi);
             Assert.False(row.IsApiWritten);
@@ -298,10 +298,11 @@ public sealed class PoolViewModelTests
             Assert.True(Assert.Single(vm.Accounts).IsApiWritten);
             Assert.Equal("dsh-managed-" + id, Assert.Single(new SettingsStore(Path.Combine(root, "settings.json")).Load().SharedOmpApis));
             Assert.Equal(1, vm.PendingPoolCount);
-            Assert.Equal("22", vm.DefaultReserveText);
-            Assert.Equal("10", File.ReadAllText(Path.Combine(root, "retry.usageReservePct")));
+            Assert.Equal(1, vm.ReservePolicyIndex);
+            Assert.Equal("\"confirm\"", File.ReadAllText(Path.Combine(root, "retry.usageReservePolicy")));
             await vm.WritePoolCommand.ExecuteAsync(null);
-            Assert.Equal("22", File.ReadAllText(Path.Combine(root, "retry.usageReservePct")));
+            Assert.Equal("\"auto\"", File.ReadAllText(Path.Combine(root, "retry.usageReservePolicy")));
+            Assert.Equal("10", File.ReadAllText(Path.Combine(root, "retry.usageReservePct")));
             Assert.False(vm.HasPendingPoolChanges);
             Assert.Equal("▸", Assert.Single(vm.TableRows.OfType<SubscriptionPoolRowViewModel>()).Indicator);
         }
@@ -326,7 +327,7 @@ public sealed class PoolViewModelTests
             await vm.SetOmpContextAsync(vm.SelectedOmpContext);
             Assert.False(File.Exists(PathOf("writes")));
 
-            vm.DefaultReserveText = "22";
+            vm.ReservePolicyIndex = 1;
             var applying = vm.SetOmpContextAsync(vm.OmpContextChoices.Single(c => c.Name == "800K"));
             Assert.False(vm.CanEditOmpExtras);
             await applying;

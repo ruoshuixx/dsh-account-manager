@@ -137,6 +137,32 @@ public class LinuxOpenCodeDiscoveryTests
         Assert.Equal(configRoot + "/2.0.0/opencode-cli", found);
     }
 
+    [Theory]
+    [InlineData("/usr/bin/opencode")]
+    [InlineData("/home/u/.local/bin/opencode")] // a link to the desktop app
+    public void FindCliReplacesTheNativeDesktopAppByItsBundledCli(string found)
+    {
+        var host = new FakeHost();
+        host.Executables[found] = "/usr/bin/opencode";
+        host.Executables["/usr/share/opencode/opencode-cli"] = "/usr/share/opencode/opencode-cli";
+
+        Assert.Equal("/usr/share/opencode/opencode-cli", LinuxOpenCodeDiscovery.FindCli(Home, new[] { "/usr/bin" }, host));
+    }
+
+    [Fact]
+    public void FindCliFindsTheNativeDesktopStagedCli()
+    {
+        var host = new FakeHost();
+        var native = "/home/u/.local/share/rune-opencode.stable/cli";
+        var electron = "/home/u/.config/ai.opencode.desktop/cli";
+        host.Directories[native] = new[] { ".stage-tmp-1-0", "2.7.0-x64-0123456789ab" };
+        host.Directories[electron] = new[] { "2.5.1-x64" };
+        host.Executables[native + "/2.7.0-x64-0123456789ab/opencode-cli"] = native + "/2.7.0-x64-0123456789ab/opencode-cli";
+        host.Executables[electron + "/2.5.1-x64/opencode-cli"] = electron + "/2.5.1-x64/opencode-cli";
+
+        Assert.Equal(native + "/2.7.0-x64-0123456789ab/opencode-cli", LinuxOpenCodeDiscovery.FindCli(Home, Array.Empty<string>(), host));
+    }
+
     [Fact]
     public void FindCliFindsTheBundledResourceCli()
     {

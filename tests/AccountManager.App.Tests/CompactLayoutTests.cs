@@ -221,7 +221,7 @@ public sealed class CompactLayoutTests : IDisposable
                     new HashSet<PoolId> { new(LongEmail, "acct-c1") }, new HashSet<string> { "cockpit-a1" },
                     new OmpRotation([new(LongEmail, "acct-c1", 100, 15, 100)], 10, "auto"),
                     new OmpExtras(false, false, -1)));
-                vm.DefaultReserveText = "12";
+                vm.ReservePolicyIndex = 2;
             }
             else if (target == SwitchTarget.Hermes)
             {
@@ -244,6 +244,12 @@ public sealed class CompactLayoutTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
 
+            if (target == SwitchTarget.Omp)
+            {
+                var labels = window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).Select(t => t.Text);
+                Assert.DoesNotContain("默认保留", labels);
+                Assert.Contains("全进保留区", labels);
+            }
             var scroller = window.FindControl<ScrollViewer>("RowsScroller")!;
             Assert.True(scroller.Extent.Height > scroller.Viewport.Height);
             Assert.True(scroller.Extent.Width <= scroller.Viewport.Width + 0.5);

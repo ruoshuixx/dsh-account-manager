@@ -470,9 +470,7 @@
             </StackPanel>
           </Border>
           <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,5,2" IsVisible="{Binding SwitchTargetOmp}" VerticalAlignment="Center">
-            <TextBlock Classes="detail" Text="默认保留" VerticalAlignment="Center" />
-            <TextBox Text="{Binding DefaultReserveText, Mode=TwoWay}" IsEnabled="{Binding PoolAvailable}" Width="40" MinWidth="0" Padding="3,2" MinHeight="25" HorizontalContentAlignment="Center" ToolTip.Tip="未单独设置保留线时使用此值（0～100）" />
-            <TextBlock Classes="detail" Text="% 全进保留区" VerticalAlignment="Center" />
+            <TextBlock Classes="detail" Text="全进保留区" VerticalAlignment="Center" />
             <ComboBox SelectedIndex="{Binding ReservePolicyIndex, Mode=TwoWay}" IsEnabled="{Binding PoolAvailable}" Width="104" MinHeight="25" Padding="4,2" FontSize="12">
               <ComboBoxItem Content="先问我" /><ComboBoxItem Content="自动继续用" /><ComboBoxItem Content="停下不用" />
             </ComboBox>

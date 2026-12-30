@@ -51,12 +51,16 @@ public sealed partial class AppServices
         return new(target, pool.ConfigPath, pool.Version, pool.Logins.Count, members, pool.ModelProviders, pool.Rotation, await extrasRead);
     }
 
-    private PoolSnapshot ReadHermesPool()
+    private readonly HermesModelCatalog _hermesModels;
+
+    private async Task<PoolSnapshot> ReadHermesPool()
     {
         var store = ResolveHermesStore();
         var home = Path.GetDirectoryName(store.AuthPath)!;
         var pool = store.ReadCodexPool(Vault.Load());
-        var config = new HermesRoutingStore(Backups, home).Read();
+        var catalog = await _hermesModels.ReadAsync(home).ConfigureAwait(false);
+        Log.Info($"Hermes：ChatGPT / Codex 模型来源：{catalog.Source}");
+        var config = new HermesRoutingStore(Backups, home).Read(catalog.Models);
         var apis = HermesApis(home).ReadManaged();
         var members = pool.Members.Select(m => m.LocalId).OfType<string>().Select(id => new PoolId("", id)).ToHashSet();
         if (pool.SingletonLocalId is { } singleton) members.Add(new("", singleton));

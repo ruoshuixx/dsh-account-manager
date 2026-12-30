@@ -56,9 +56,12 @@ public class OmpStoreTests
         store.WriteRotation(rotation);
         Assert.Equal(new[] { "auth.accountPolicies", "retry.usageReservePolicy" }, cli.Writes);
         Assert.Single(cli.Backups.ListBackups());
-        store.WriteRotation(rotation with { DefaultReservePct = 30 });
-        Assert.Equal(new[] { "auth.accountPolicies", "retry.usageReservePolicy", "retry.usageReservePct" }, cli.Writes);
+        cli.Seed("retry.usageReservePct", "30");
+        store.WriteRotation(rotation with { ReservePolicy = "confirm" });
         Assert.Equal(30, store.ReadRotation().DefaultReservePct);
+        cli.Seed("retry.usageReservePct", "45");
+        Assert.Contains("回切", Assert.Throws<DshException>(() => store.WriteRotation(rotation)).Message);
+        Assert.Equal("confirm", store.ReadRotation().ReservePolicy);
     }
 
     [Theory]
@@ -85,8 +88,8 @@ public class OmpStoreTests
         if (!OperatingSystem.IsLinux()) return;
         using var cli = new FakeCli();
         cli.Seed("ignore-writes", "");
-        Assert.Contains("回读", Assert.Throws<DshException>(() => cli.Store.WriteRotation(new([], 100, "confirm"))).Message);
-        Assert.Equal("retry.usageReservePct", Assert.Single(cli.Writes));
+        Assert.Contains("回读", Assert.Throws<DshException>(() => cli.Store.WriteRotation(new([], 10, "auto"))).Message);
+        Assert.Equal("retry.usageReservePolicy", Assert.Single(cli.Writes));
         Assert.Single(cli.Backups.ListBackups());
     }
 

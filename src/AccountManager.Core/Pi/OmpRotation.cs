@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json.Nodes;
 using AccountManager.Core.Dsh;
 
@@ -58,13 +57,14 @@ public sealed partial class OmpStore
         foreach (var (id, account) in requested) if (emitted.Add(id)) AddPolicy(merged, account, account.Email);
 
         var accountsChanged = !JsonNode.DeepEquals(rows, merged);
-        if (!accountsChanged && reserve == rotation.DefaultReservePct && policy == rotation.ReservePolicy) return;
+        if (!accountsChanged && policy == rotation.ReservePolicy) return;
+        if (reserve != rotation.DefaultReservePct && rotation.Accounts.Any(a => a.ReservePct is null && a.ReclaimAbovePct <= reserve))
+            throw new DshException("OMP 保留比例已改变，请重新读取账号池后调整回切比例。");
         BackupConfig();
         if (accountsChanged) Run(["config", "set", AccountPoliciesKey], jsonArgument: merged.ToJsonString());
-        if (reserve != rotation.DefaultReservePct) Run(["config", "set", DefaultReserveKey, rotation.DefaultReservePct.ToString(CultureInfo.InvariantCulture)]);
         if (policy != rotation.ReservePolicy) Run(["config", "set", ReservePolicyKey, rotation.ReservePolicy]);
-        var (savedRows, savedReserve, savedPolicy) = ReadRotationConfig();
-        if (!JsonNode.DeepEquals(savedRows, merged) || savedReserve != rotation.DefaultReservePct || savedPolicy != rotation.ReservePolicy)
+        var (savedRows, _, savedPolicy) = ReadRotationConfig();
+        if (!JsonNode.DeepEquals(savedRows, merged) || savedPolicy != rotation.ReservePolicy)
             throw new DshException("OMP 轮换配置回读不一致");
     }
 

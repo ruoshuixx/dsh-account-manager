@@ -56,13 +56,17 @@ internal sealed class RealLinuxCliHost : ILinuxCliHost
 /// </summary>
 internal static class LinuxOpenCodeDiscovery
 {
+    /// <summary>The CLI of the Electron desktop package (up to 2.5).</summary>
     internal const string BundledCliPath = "/opt/OpenCode/resources/opencode-cli";
+
+    /// <summary>The CLI of the native desktop package (from 2.6), whose <c>/usr/bin/opencode</c> is the desktop app itself.</summary>
+    internal const string NativeBundledCliPath = "/usr/share/opencode/opencode-cli";
 
     /// <summary>
     /// Finds the OpenCode CLI: PATH (<c>opencode</c>, then <c>opencode-cli</c>), the versioned XDG
-    /// config/data <c>ai.opencode.desktop/cli/&lt;version&gt;</c> caches (highest usable version
-    /// across both roots), the existing user bins, then the bundled
-    /// <c>/opt/OpenCode/resources/opencode-cli</c>. Returns the resolved final target, or null.
+    /// config/data <c>rune-opencode.stable</c> and <c>ai.opencode.desktop</c> <c>cli/&lt;version&gt;</c> caches
+    /// (highest usable version across all roots), the existing user bins, then the CLI bundled with the desktop
+    /// package. An <c>opencode</c> that is the desktop app is replaced by its bundled CLI. Returns the resolved final target, or null.
     /// </summary>
     public static string? FindCli(string home, IReadOnlyList<string> pathDirectories, ILinuxCliHost? host = null)
     {
@@ -74,7 +78,7 @@ internal static class LinuxOpenCodeDiscovery
             var found = FirstExecutable(host,
                 CombinePosix(directory, "opencode"),
                 CombinePosix(directory, "opencode-cli"));
-            if (found is not null) { return found; }
+            if (found is not null) { return CliOf(host, found); }
         }
 
         var cached = HighestVersionedCliAcrossRoots(host, CliCacheRoots(home, host));
@@ -83,10 +87,21 @@ internal static class LinuxOpenCodeDiscovery
         foreach (var relative in new[] { ".opencode/bin/opencode", ".local/bin/opencode", ".bun/bin/opencode" })
         {
             var found = host.ResolveExecutable(CombinePosix(home, relative));
-            if (found is not null) { return found; }
+            if (found is not null) { return CliOf(host, found); }
         }
 
-        return host.ResolveExecutable(BundledCliPath);
+        return FirstExecutable(host, NativeBundledCliPath, BundledCliPath);
+    }
+
+    /// <summary>
+    /// The native desktop package installs its window app as <c>&lt;prefix&gt;/bin/opencode</c> and the CLI as
+    /// <c>&lt;prefix&gt;/share/opencode/opencode-cli</c>; running the former would open a window instead of answering.
+    /// </summary>
+    private static string CliOf(ILinuxCliHost host, string resolved)
+    {
+        const string app = "/bin/opencode";
+        if (!resolved.EndsWith(app, StringComparison.Ordinal)) { return resolved; }
+        return host.ResolveExecutable(resolved[..^app.Length] + "/share/opencode/opencode-cli") ?? resolved;
     }
 
     /// <summary>
@@ -146,6 +161,7 @@ internal static class LinuxOpenCodeDiscovery
         var config = AbsoluteXdg(host.GetEnvironmentVariable("XDG_CONFIG_HOME")) ?? CombinePosix(home, ".config");
         return new[]
         {
+            CombinePosix(data, "rune-opencode.stable", "cli"),
             CombinePosix(data, "ai.opencode.desktop", "cli"),
             CombinePosix(config, "ai.opencode.desktop", "cli"),
         };

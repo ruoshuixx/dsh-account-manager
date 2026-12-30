@@ -14,6 +14,37 @@ namespace AccountManager.App.Tests;
 public sealed partial class SwitchTargetViewModelTests
 {
     [AvaloniaFact]
+    public async Task HermesCodexChoicesUseOnlyTheSelectedProfilesCodexCatalogAndKeepConfiguredModel()
+    {
+        var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
+        var auth = InitializeHermes(service);
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(auth)!, "config.yaml"),
+            "model: {provider: openai-codex, default: previous-model}");
+        var cache = Path.Combine(Path.GetDirectoryName(auth)!, "provider_models_cache.json");
+        var vm = new MainWindowViewModel(service, new ScriptedDialogs(), false, new SettingsStore(_settingsPath));
+
+        async Task<string[]> Choices()
+        {
+            await vm.ReloadAccountsCommand.ExecuteAsync(null);
+            var row = vm.TableRows.OfType<HermesRouteRowViewModel>().Single(r => r.IsPool && r.IsActive);
+            return row.Models.Select(choice => choice.Model).ToArray();
+        }
+
+        var fallback = await Choices();
+        Assert.Contains("gpt-6.3-astra", fallback);
+        File.WriteAllText(cache, """
+            {"custom:other":{"models":["other"]},"openai-codex":{"models":["new-model","next","next"," ",null]}}
+            """);
+        Assert.Equal(new[] { "new-model", "next", "previous-model" }, await Choices());
+        File.WriteAllText(cache, """{"custom:other":{"models":["other"]}}""");
+        Assert.Equal(fallback, await Choices());
+        File.WriteAllText(cache, "{");
+        Assert.Equal(fallback, await Choices());
+        File.WriteAllText(cache, """{"openai-codex":{"models":[]}}""");
+        Assert.Equal(fallback, await Choices());
+    }
+
+    [AvaloniaFact]
     public async Task HermesInheritedPoolShowsRanksButRejectsMembershipAndOrderEdits()
     {
         var service = NewServices(new AppSettings { SwitchTarget = SwitchTarget.Hermes });
@@ -406,18 +437,18 @@ public sealed partial class SwitchTargetViewModelTests
         vm.SwitchTargetOmp = true;
         vm.AcceptPoolRead(new(SwitchTarget.Omp, Path.Combine(_root, "synthetic-omp"), null, 0,
             new HashSet<PoolId>(), new HashSet<string>(), new OmpRotation([], 10, "confirm"), null));
-        vm.DefaultReserveText = "22";
+        vm.ReservePolicyIndex = 1;
         Assert.Equal(1, vm.PendingPoolCount);
         vm.SwitchTargetHermes = true;
         Assert.True(vm.SwitchTargetOmp);
         Assert.Contains("OMP", Assert.Single(dialogs.Confirms));
-        Assert.Equal("22", vm.DefaultReserveText);
+        Assert.Equal(1, vm.ReservePolicyIndex);
         dialogs.Confirm = true;
         vm.SwitchTargetHermes = true;
         await vm.ReloadAccountsCommand.ExecuteAsync(null);
         Assert.True(vm.SwitchTargetHermes);
         Assert.Equal(2, dialogs.Confirms.Count);
-        Assert.Empty(vm.DefaultReserveText);
+        Assert.Equal(-1, vm.ReservePolicyIndex);
         Assert.Equal(1, vm.PendingPoolCount);
         Assert.Equal(1, Row(vm, account).PoolRank);
         Assert.False(File.Exists(auth));

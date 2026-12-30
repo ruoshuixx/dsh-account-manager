@@ -71,7 +71,7 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
             .Distinct(StringComparer.Ordinal).Select(ProviderName).ToList();
         if (wanted.Count == 0 && gone.Count == 0) return (ids, false);
 
-        var cli = FindCli() ?? throw new DshException("未找到 Hermes 命令 hermes");
+        var cli = FindCli(executable) ?? throw new DshException("未找到 Hermes 命令 hermes");
         RequirePath(cli, "path", _configPath);
         RequirePath(cli, "env-path", _envPath);
         var env = ReadOptional(_envPath);
@@ -358,7 +358,7 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
         catch (JsonException) { throw new DshException("Hermes API 密钥回读格式无法识别"); }
     }
 
-    private string? FindCli()
+    internal static string? FindCli(string? executable)
     {
         if (executable is not null) return executable;
         var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -378,7 +378,7 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
 
     private static bool IsCmdShim(string cli) => OperatingSystem.IsWindows() && cli.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase);
 
-    private string Run(string cli, string[] args, string? value = null, bool json = false, int timeoutMs = 20000)
+    internal static ProcessStartInfo Command(string cli, string home, string group, string[] args, string? value = null, bool json = false)
     {
         var shim = IsCmdShim(cli);
         var start = new ProcessStartInfo(shim ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : cli)
@@ -391,7 +391,7 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
         start.Environment["PYTHONIOENCODING"] = "utf-8";
         if (shim)
         {
-            var command = $"\"{cli}\" config {string.Join(' ', args)}";
+            var command = $"\"{cli}\" {group} {string.Join(' ', args)}";
             if (value is not null)
                 command += " " + (json ? OmpStore.QuoteCmdShimJson(value) : $"\"{value}{new string('\\', value.Length - value.TrimEnd('\\').Length)}\"");
             start.Environment["HERMES_MANAGER_COMMAND"] = command;
@@ -399,10 +399,16 @@ public sealed class HermesApiSync(BackupService backups, string home, string? ex
         }
         else
         {
-            start.ArgumentList.Add("config");
+            start.ArgumentList.Add(group);
             foreach (var arg in args) start.ArgumentList.Add(arg);
             if (value is not null) start.ArgumentList.Add(value);
         }
+        return start;
+    }
+
+    private string Run(string cli, string[] args, string? value = null, bool json = false, int timeoutMs = 20000)
+    {
+        var start = Command(cli, home, "config", args, value, json);
         using var process = Process.Start(start) ?? throw new DshException("无法启动 Hermes 命令");
         process.StandardInput.Close();
         // Hermes may echo the value on either stream. Never surface its output in failures.

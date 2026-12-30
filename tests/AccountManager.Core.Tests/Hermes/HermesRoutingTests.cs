@@ -15,6 +15,31 @@ public sealed class HermesRoutingTests : IDisposable
     private string Read() => File.ReadAllText(Config);
     public void Dispose() => Directory.Delete(_home, recursive: true);
 
+    [Fact]
+    public async Task LiveHermesCatalogSurvivesOfflineRefreshAndDoesNotLeakToAnotherProfile()
+    {
+        if (OperatingSystem.IsWindows()) return; // The fixture uses a POSIX shebang.
+        var cli = AccountManager.Tests.FakeHermesCli.Create(_home);
+        var catalog = new HermesModelCatalog(_home, cli);
+        var cache = Path.Combine(_home, "provider_models_cache.json");
+        var online = Path.Combine(_home, "online.json");
+        File.WriteAllText(cache, """{"openai-codex":{"models":["cached"]}}""");
+        File.WriteAllText(online, """["live","gpt-6.3-astra"]""");
+        var expected = new[] { "live", "gpt-6.3-astra" };
+        Assert.Equal(expected, (await catalog.ReadAsync(_home)).Models);
+
+        File.WriteAllText(online, "[]");
+        Assert.Equal(new[] { "cached" }, (await catalog.ReadAsync(_home)).Models);
+        File.WriteAllText(cache, """{"openai-codex":{"fallback":true,"models":["placeholder"]}}""");
+        var restarted = new HermesModelCatalog(_home, cli);
+        Assert.Equal(expected, (await restarted.ReadAsync(_home)).Models);
+        File.Delete(online);
+        File.WriteAllText(cache, "{");
+        Assert.Equal(expected, (await restarted.ReadAsync(_home)).Models);
+        var other = Directory.CreateDirectory(Path.Combine(_home, "other profile")).FullName;
+        Assert.Null((await restarted.ReadAsync(other)).Models);
+    }
+
     private (HermesRoutingStore Store, BackupService Backups) Open(string? original)
     {
         if (original is not null) File.WriteAllText(Config, original);

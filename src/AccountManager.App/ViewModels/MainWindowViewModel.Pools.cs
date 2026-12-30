@@ -21,13 +21,11 @@ internal sealed class PoolDraft
     private readonly HashSet<PoolId> _removed = [];
     private readonly Dictionary<PoolId, PoolRule> _edits = [];
     public PoolSnapshot Snapshot { get; private set; }
-    public string DefaultText { get; set; }
     public int PolicyIndex { get; set; }
     public IReadOnlyList<PoolId> Order => _order;
     public int MemberCount => Snapshot.Count + _added.Count - _removed.Count;
-    private int OriginalDefault => Snapshot.Rotation?.DefaultReservePct ?? 10;
+    public int DefaultReserve => Snapshot.Rotation?.DefaultReservePct ?? 10;
     private string OriginalPolicy => Snapshot.Rotation?.ReservePolicy ?? "confirm";
-    private int? DefaultReserve => ParsePercent(DefaultText, out var value) ? value : null;
 
     public void UpdateProviders(IReadOnlySet<string> providers) => Snapshot = Snapshot with { Providers = providers };
 
@@ -38,7 +36,6 @@ internal sealed class PoolDraft
             foreach (var policy in rotation.Accounts) _policies.TryAdd(new(policy.Email, policy.OrgId), policy);
         _original = SavedOrder(localOrder);
         _order = [.. _original];
-        DefaultText = OriginalDefault.ToString(CultureInfo.InvariantCulture);
         PolicyIndex = Array.IndexOf(Policies, OriginalPolicy);
     }
 
@@ -72,7 +69,7 @@ internal sealed class PoolDraft
 
     private IEnumerable<PoolId> NaturalOrder => _original.Where(id => !_removed.Contains(id)).Concat(_added.Select(a => a.Id));
     public int PendingCount => _added.Count + _removed.Count + _edits.Keys.Count(Snapshot.Members.Contains)
-        + (_order.SequenceEqual(NaturalOrder) ? 0 : 1) + (DefaultReserve == OriginalDefault ? 0 : 1)
+        + (_order.SequenceEqual(NaturalOrder) ? 0 : 1)
         + (PolicyIndex == Array.IndexOf(Policies, OriginalPolicy) ? 0 : 1);
 
     public bool Contains(PoolId id) => _order.Contains(id);
@@ -92,6 +89,7 @@ internal sealed class PoolDraft
         {
             _order.Add(id);
             _added.Add(new(id, credentialId));
+            if (OriginalRule(id) == default) _edits[id] = new PoolRule(10, 90);
         }
     }
 
@@ -133,7 +131,7 @@ internal sealed class PoolDraft
     {
         if (rule.Reserve is < 0 or > 100) return "保留要在 0～100 之间。";
         if (rule.Reclaim is not { } reclaim) return "";
-        if ((rule.Reserve ?? DefaultReserve) is not { } effective) return "默认保留要在 0～100 之间。";
+        var effective = rule.Reserve ?? DefaultReserve;
         return reclaim <= effective || reclaim > 100 ? $"回切要大于保留（{effective}%），且不超过 100。" : "";
     }
 
@@ -141,7 +139,7 @@ internal sealed class PoolDraft
     {
         get
         {
-            if (DefaultReserve is null) return "默认保留要在 0～100 之间。";
+            if (DefaultReserve is < 0 or > 100) return "OMP 保留比例无效，请检查 OMP 配置。";
             if (PolicyIndex < 0 || PolicyIndex >= Policies.Length) return "请选择保留区策略。";
             foreach (var id in _order)
                 if (ValidateRule(Rule(id)) is { Length: > 0 } error) return $"{id.Email}：{error}";
@@ -160,7 +158,7 @@ internal sealed class PoolDraft
         }
         foreach (var id in _removed) policies.Add(new(id.Email, id.OrgId, null, null, null));
         return new(Snapshot.Target, Snapshot.Path, _added.ToArray(), _removed.ToArray(),
-            new OmpRotation(policies, DefaultReserve!.Value, Policies[PolicyIndex]));
+            new OmpRotation(policies, DefaultReserve, Policies[PolicyIndex]));
     }
 }
 
@@ -190,14 +188,7 @@ public sealed partial class MainWindowViewModel
     public string PoolValidationError { get; private set; } = "";
     public bool CanWritePool => !IsBusy && PoolAvailable && HasPendingPoolChanges && PoolValidationError.Length == 0;
 
-    public string DefaultReserveText
-    {
-        get => _pool?.DefaultText ?? "";
-        set
-        {
-            if (EditableOmp && value != _pool!.DefaultText) { _pool.DefaultText = value ?? ""; ApplyPoolRows(); }
-        }
-    }
+    internal string DefaultReserveText => _pool?.DefaultReserve.ToString(CultureInfo.InvariantCulture) ?? "";
     public int ReservePolicyIndex
     {
         get => _pool?.PolicyIndex ?? -1;
@@ -388,7 +379,6 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(PoolReadError));
         OnPropertyChanged(nameof(PoolMemberCount));
         OnPropertyChanged(nameof(PoolApiCount));
-        OnPropertyChanged(nameof(DefaultReserveText));
         OnPropertyChanged(nameof(ReservePolicyIndex));
         OnPropertyChanged(nameof(PendingPoolCount));
         OnPropertyChanged(nameof(PendingPoolText));

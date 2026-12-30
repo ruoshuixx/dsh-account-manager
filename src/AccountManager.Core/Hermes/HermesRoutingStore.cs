@@ -34,27 +34,26 @@ public sealed class HermesRoutingStore(BackupService backups, string home)
     private static readonly string[] EndpointFields = ["base_url", "api_base", "api", "url", "api_key", "key_env", "api_key_env",
         "key_cmd", "api_mode", "transport", "extra_headers", "headers", "extra_body", "session_affinity_header",
         "ssl_ca_cert", "ssl_verify", "reasoning_echo", "context_length"];
-    private static readonly string[] CodexModels = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
+    private static readonly string[] CodexModels = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
         "gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini", "gpt-5.4", "gpt-5.3-codex-spark"];
     private readonly string _path = Path.Combine(Path.GetFullPath(home), "config.yaml");
 
-    private sealed record Revision(string Path, byte[]? Hash);
+    private sealed record Revision(string Path, byte[]? Hash, IReadOnlyList<string>? Catalog);
     private sealed record Entry(HermesRoute Route, Node Node, Piece Piece);
     private sealed record ChainSection(Node Value, List<Piece> Pieces);
 
-    public HermesRoutingConfig Read()
+    public HermesRoutingConfig Read(IReadOnlyList<string>? catalog = null)
     {
         var raw = ReadRaw();
-        var config = new Document(WithoutBom(raw)).Snapshot;
-        Snapshots.Add(config, new(_path, Fingerprint(raw)));
+        var config = new Document(WithoutBom(raw), catalog).Snapshot;
+        Snapshots.Add(config, new(_path, Fingerprint(raw), catalog));
         return config;
     }
 
     /// <summary>Adopt the revision produced by a provider sync only if the draft's routing settings still match.</summary>
     public HermesRoutingConfig ReadAfterProviderSync(HermesRoutingConfig original)
     {
-        RequireRevision(original);
-        var current = Read();
+        var current = Read(RequireRevision(original).Catalog);
         if (current.Primary != original.Primary || !current.Fallbacks.SequenceEqual(original.Fallbacks) ||
             current.Strategies.Count != original.Strategies.Count ||
             current.Strategies.Any(s => original.Strategies.GetValueOrDefault(s.Key) != s.Value))
@@ -141,7 +140,7 @@ public sealed class HermesRoutingStore(BackupService backups, string home)
         private readonly Dictionary<string, Node> _modelFields;
         private readonly List<ChainSection> _sections = [];
 
-        internal Document(string text)
+        internal Document(string text, IReadOnlyList<string>? codexModels = null)
         {
             Yaml = new(text);
             var root = Yaml.Root;
@@ -154,7 +153,7 @@ public sealed class HermesRoutingStore(BackupService backups, string home)
             ReadChain(Modern);
             ReadChain(Legacy);
             var routes = Array.AsReadOnly(Entries.Select(e => e.Route).ToArray());
-            Snapshot = new(primary, routes, strategies, ReadProviders(primary, routes));
+            Snapshot = new(primary, routes, strategies, ReadProviders(primary, routes, codexModels ?? CodexModels));
 
             void ReadChain(string section)
             {
@@ -248,12 +247,13 @@ public sealed class HermesRoutingStore(BackupService backups, string home)
             return aliases;
         }
 
-        private IReadOnlyList<HermesRouteProvider> ReadProviders(HermesRoute primary, IReadOnlyList<HermesRoute> routes)
+        private IReadOnlyList<HermesRouteProvider> ReadProviders(HermesRoute primary, IReadOnlyList<HermesRoute> routes,
+            IReadOnlyList<string> codexModels)
         {
             var poolIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var rows = new Dictionary<string, (string Label, HashSet<string> Models)>(StringComparer.OrdinalIgnoreCase);
             var codex = Row("openai-codex", "ChatGPT / Codex");
-            codex.UnionWith(CodexModels);
+            codex.UnionWith(codexModels);
             var keyed = RootFields.GetValueOrDefault("providers")?.Resolved;
             if (keyed is not null && !keyed.IsNull)
                 foreach (var (key, provider) in Fields(keyed, catalog: true))

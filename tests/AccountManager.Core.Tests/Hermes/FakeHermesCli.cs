@@ -13,6 +13,11 @@ internal static class FakeHermesCli
             home = Path(os.environ['HERMES_HOME'])
             config_path, env_path = home / 'config.yaml', home / '.env'
             _, group, command, *args = sys.argv
+            if group == '--run-module' and command == 'code':
+                if not (home / 'online.json').exists():
+                    sys.exit(1)
+                print('HERMES_CODEX_MODELS=' + (home / 'online.json').read_text())
+                sys.exit(0)
             assert group == 'config'
             if command in ('path', 'env-path'):
                 path = config_path if command == 'path' else env_path

@@ -90,51 +90,6 @@ public sealed class OpenCodeCli
         return found;
     }
 
-    private static string? FindOnWindows()
-    {
-        // Desktop CLI shipped under %APPDATA%\ai.opencode.desktop\cli (prefer highest version).
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ai.opencode.desktop", "cli");
-        if (Directory.Exists(root))
-        {
-            var candidate = Directory.EnumerateFiles(root, "opencode-cli.exe", SearchOption.AllDirectories)
-                .Select(path => new { Path = path, Version = ParseVersion(path), Written = SafeWriteTime(path) })
-                .OrderByDescending(x => x.Version)
-                .ThenByDescending(x => x.Written)
-                .FirstOrDefault();
-            if (candidate is not null) { return candidate.Path; }
-        }
-
-        var roots = new List<string>
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "@opencodedesktop"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "OpenCode"),
-        };
-        foreach (var baseDir in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
-        {
-            if (!string.IsNullOrEmpty(baseDir))
-            {
-                roots.Add(Path.Combine(baseDir, "@opencodedesktop"));
-                roots.Add(Path.Combine(baseDir, "OpenCode"));
-            }
-        }
-
-        foreach (var r in roots)
-        {
-            var desktop = Path.Combine(r, "OpenCode.exe");
-            if (File.Exists(desktop))
-            {
-                var dir = Path.GetDirectoryName(desktop)!;
-                foreach (var rel in new[] { "opencode-cli.exe", @"resources\opencode-cli.exe", @"resources\bin\opencode-cli.exe" })
-                {
-                    var candidate = Path.Combine(dir, rel);
-                    if (File.Exists(candidate)) { return candidate; }
-                }
-            }
-        }
-
-        return FindOnPath(new[] { "opencode-cli.exe", "opencode.exe" });
-    }
-
     private static bool IsUsablePath(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) { return false; }
@@ -160,7 +115,7 @@ public sealed class OpenCodeCli
     {
         public string? Locate()
         {
-            if (OperatingSystem.IsWindows()) { return FindOnWindows(); }
+            if (OperatingSystem.IsWindows()) { return WindowsOpenCodeDiscovery.FindCli(WindowsCliFolders.Current()); }
 
             if (OperatingSystem.IsLinux())
             {
@@ -214,19 +169,6 @@ public sealed class OpenCodeCli
         }
 
         return null;
-    }
-
-    private static Version ParseVersion(string path)
-    {
-        var name = Path.GetFileName(Path.GetDirectoryName(path) ?? string.Empty);
-        var match = System.Text.RegularExpressions.Regex.Match(name, @"^(\d+\.\d+\.\d+)");
-        return match.Success && Version.TryParse(match.Groups[1].Value, out var v) ? v : new Version(0, 0, 0);
-    }
-
-    private static DateTime SafeWriteTime(string path)
-    {
-        try { return File.GetLastWriteTimeUtc(path); }
-        catch { return DateTime.MinValue; }
     }
 
     public Task<string> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)

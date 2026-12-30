@@ -130,7 +130,7 @@ public class CodexModelSyncTests
 
         Assert.True(ok.Ok);
         var call = Assert.Single(handler.Calls);
-        Assert.Equal("https://chatgpt.com/backend-api/codex/models?client_version=0.159.0", call.Uri.ToString());
+        Assert.Equal("https://chatgpt.com/backend-api/codex/models?client_version=" + CodexModelCatalogClient.ClientVersion, call.Uri.ToString());
         Assert.Equal("Bearer secret-access-token", call.Headers["authorization"]);
         Assert.Equal("acct-1", call.Headers["chatgpt-account-id"]);
         Assert.Equal("application/json", call.Headers["accept"]);
